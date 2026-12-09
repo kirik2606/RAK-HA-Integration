@@ -25,6 +25,7 @@ class Session:
 class Transport:
     def __init__(self):
         self.configs = {}
+        self.states = {}
         self.calls = []
         self.after_get = None
 
@@ -36,16 +37,23 @@ class Transport:
     async def create(self, key, config):
         self.calls.append(("create", key))
         self.configs[key] = deepcopy(config)
+        self.states[key] = True  # Native new automation default without initial_state.
 
     async def delete(self, key):
         self.calls.append(("delete", key))
         del self.configs[key]
+        self.states.pop(key, None)
 
     async def enabled(self, key):
-        return False
+        return self.states[key]
 
     async def turn_off(self, key):
         self.calls.append(("off", key))
+        self.states[key] = False
+
+    async def turn_on(self, key):
+        self.calls.append(("on", key))
+        self.states[key] = True
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -79,12 +87,23 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.session.permissions = {"scenario.read"}
         self.assertEqual((await self.adapter.list(self.session))[0]["scenario_id"], identifier)
         self.session.permissions = {"scenario.control"}
-        with self.assertRaises(OwnershipError):
-            await self.adapter.control(self.session, identifier, True)
+        result = await self.adapter.control(self.session, identifier, True)
+        self.assertTrue(result["enabled"])
+        self.assertFalse(result["execution_available"])
         await self.adapter.control(self.session, identifier, False)
         self.session.permissions = {"scenario.delete"}
         await self.adapter.delete(self.session, identifier)
-        self.assertEqual([x[0] for x in self.native.calls], ["create", "off", "delete"])
+        self.assertEqual([x[0] for x in self.native.calls], ["create", "off", "on", "off", "delete"])
+
+    async def test_existing_initial_state_is_not_rewritten(self):
+        identifier = await self.create()
+        config = next(iter(self.native.configs.values()))
+        config["initial_state"] = False
+        self.session.permissions = {"scenario.control"}
+        with self.assertRaises(OwnershipError):
+            await self.adapter.control(self.session, identifier, True)
+        self.assertIs(config["initial_state"], False)
+        self.assertEqual([x[0] for x in self.native.calls], ["create", "off"])
 
     async def test_copy_requires_read_and_create(self):
         original = await self.create()
@@ -112,7 +131,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detail["spec"])
         with self.assertRaises(InvalidScenario):
             await self.adapter.copy(self.session, original, "Copy")
-        self.assertEqual(len(self.native.calls), 1)
+        self.assertEqual(len(self.native.calls), 2)
 
     async def test_revocation_during_read(self):
         identifier = await self.create()
@@ -120,7 +139,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.native.after_get = self.session.permissions.clear
         with self.assertRaises(SessionError):
             await self.adapter.delete(self.session, identifier)
-        self.assertEqual(len(self.native.calls), 1)
+        self.assertEqual(len(self.native.calls), 2)
 
     async def test_foreign_binding_and_tombstone(self):
         identifier = await self.create()

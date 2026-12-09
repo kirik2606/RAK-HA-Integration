@@ -1,8 +1,7 @@
 """Restricted native automation adapter candidate.
 
 The transport is an internal dependency, not supplied by the phone. It
-must use native HA authorization and config API, and is not wired into
-the production gateway. No second YAML writer, scheduler or update API.
+must use native HA authorization and config API, through the restricted gateway. No second YAML writer, scheduler or update API.
 """
 from .native_scenarios import compile_native, native_id, action_matches, logical_spec
 from .scenario_ownership import OwnershipError
@@ -104,6 +103,9 @@ class NativeScenarioAdapter:
         check()
         config = compile_native(spec, identifier, 0,
                                 lambda field: self.resolver(binding, field))
+        # Native HA restores on/off when initial_state is absent. The new
+        # object remains pending and cannot execute until off is verified.
+        config.pop("initial_state")
         # Never upsert an existing ID, even in the improbable event of collision.
         if await self.transport.get(native_id(identifier)) is not None:
             raise OwnershipError("Native identifier already present")
@@ -116,8 +118,17 @@ class NativeScenarioAdapter:
             raise OwnershipError("Native creation not verified")
         enabled = await self.transport.enabled(native_id(identifier))
         check()
-        if enabled is not False:
+        if enabled is True:
+            await self.transport.turn_off(native_id(identifier))
+            check()
+        if await self.transport.enabled(native_id(identifier)) is not False:
             raise OwnershipError("Disabled creation not verified")
+        check()
+        # Do not silently accept concurrent native edits during creation.
+        saved = await self.transport.get(native_id(identifier))
+        check()
+        if saved != config:
+            raise OwnershipError("Native creation not verified")
         await self.ownership.acknowledge_created(identifier, binding, saved)
         check()
         return {"scenario_id": identifier, "enabled": False}
@@ -138,11 +149,16 @@ class NativeScenarioAdapter:
         if type(enabled) is not bool:
             raise ValueError("Invalid enabled state")
         binding, config = await self._owned(session, permission, identifier)
-        # Enable is not ready: initial_state persists in native config and the
-        # protected execution path is not yet verified. Disable is safe.
+        # The state switch is not a permission to execute a vehicle command.
+        # Never rewrite an existing automation or override initial_state.
         if enabled:
-            raise OwnershipError("Enable unavailable")
+            if "initial_state" in config:
+                raise OwnershipError("Native initial state must be managed in HA")
+            logical_spec(config, identifier, lambda field: self.resolver(binding, field))
         self._check(session, permission, binding)
-        await self.transport.turn_off(native_id(identifier))
+        if enabled:
+            await self.transport.turn_on(native_id(identifier))
+        else:
+            await self.transport.turn_off(native_id(identifier))
         self._check(session, permission, binding)
-        return {"scenario_id": identifier, "enabled": False}
+        return {"scenario_id": identifier, "enabled": enabled, "execution_available": False}

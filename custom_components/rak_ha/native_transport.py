@@ -127,7 +127,7 @@ class LoopbackNativeTransport:
 
     async def create(self, key, config):
         identifier = scenario_uuid(key)
-        if not action_matches(config, identifier) or config.get("initial_state") is not False:
+        if not action_matches(config, identifier) or "initial_state" in config:
             raise OwnershipError("Native creation unavailable")
         result = await self._request("POST", CONFIG + key, body=config)
         if result != {"result": "ok"}:
@@ -173,3 +173,13 @@ class LoopbackNativeTransport:
                             body={"entity_id": state.entity_id})
         if await self.enabled(key) is not False:
             raise OwnershipError("Native disable unverified")
+
+    async def turn_on(self, key):
+        self._refresh()
+        state = self._entity(key)
+        if state is None:
+            raise OwnershipError("Native state unavailable")
+        await self._request("POST", "/api/services/automation/turn_on",
+                            body={"entity_id": state.entity_id})
+        if await self.enabled(key) is not True:
+            raise OwnershipError("Native enable unverified")

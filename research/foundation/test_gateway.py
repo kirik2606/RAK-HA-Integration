@@ -262,7 +262,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         key = "rak_ha_" + identifier
         native_path = "/api/config/automation/config/"
         saved = expect("GET", native_path + key, 200, token=admin)
-        assert saved["initial_state"] is False
+        assert "initial_state" not in saved
         listing = c.call("scenario.list")["result"]["scenarios"]
         assert listing == [{"scenario_id": identifier, "name": spec["name"],
                             "enabled": False, "execution_available": False}]
@@ -274,12 +274,12 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert copy_id != identifier and copied["result"]["enabled"] is False
         copy_key = "rak_ha_" + copy_id
         copy_config = expect("GET", native_path + copy_key, 200, token=admin)
-        assert copy_config["initial_state"] is False
+        assert "initial_state" not in copy_config
         assert copy_config["actions"][0]["data"]["scenario_id"] == copy_id
         assert c.call("scenario.delete", scenario_id=copy_id, confirm=True)["ok"]
         expect("GET", native_path + copy_key, 404, token=admin)
-        assert not c.call("scenario.enable", scenario_id=identifier)["ok"]
-        assert c.call("scenario.disable", scenario_id=identifier)["ok"]
+        assert c.call("scenario.enable", scenario_id=identifier)["result"]["enabled"] is True
+        assert c.call("scenario.disable", scenario_id=identifier)["result"]["enabled"] is False
         assert not c.call("scenario.delete", scenario_id=identifier, confirm=False)["ok"]
         unrelated = str(uuid4())
         unrelated_key = "rak_ha_" + unrelated
@@ -317,8 +317,13 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         identifier = created["scenario_id"]
         assert created["enabled"] is False
         assert c.call("scenario.get", scenario_id=identifier)["result"]["spec"] == spec
-        assert c.call("scenario.disable", scenario_id=identifier)["ok"]
-        assert not c.call("scenario.enable", scenario_id=identifier)["ok"]
+        enabled = c.call("scenario.enable", scenario_id=identifier)["result"]
+        assert enabled["enabled"] is True and enabled["execution_available"] is False
+        expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
+        assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is True
+        assert c.call("scenario.disable", scenario_id=identifier)["result"]["enabled"] is False
+        expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
+        assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
         grant = menu(admin, entry, "native_management")
         assert submit(admin, grant, {"allow": False, "confirm": True}, options)["reason"] == "native_management_revoked"
