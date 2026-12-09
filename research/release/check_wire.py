@@ -14,6 +14,8 @@ doc = (root/"docs/API_V1_WIRE.md").read_text(encoding="utf-8")
 rows = re.findall(r"^\| ([a-z]+(?:\.[a-z_]+)?) \| (.*?) \|", doc, re.M)
 documented = {}
 for op, columns in rows:
+    if op == "op" and columns == "Поля кроме id, op":
+        continue  # Table header, not a wire operation.
     assert op not in documented
     fields = set()
     if columns != "—":
