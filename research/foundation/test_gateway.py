@@ -307,6 +307,24 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("vehicle.history", **{**query, "start": "2020-01-01T00:00:00+00:00"})["ok"]
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
+        assert not c.call("scenario.list")["ok"]
+        assert not c.call("capabilities")["result"]["scenario_management_available"]
+        grant = menu(admin, entry, "native_management")
+        assert submit(admin, grant, {"allow": True, "confirm": True}, options)["reason"] == "native_management_granted"
+        assert c.call("capabilities")["result"]["scenario_management_available"]
+        assert c.call("scenario.list")["result"]["scenarios"] == []
+        created = c.call("scenario.create", spec=spec)["result"]
+        identifier = created["scenario_id"]
+        assert created["enabled"] is False
+        assert c.call("scenario.get", scenario_id=identifier)["result"]["spec"] == spec
+        assert c.call("scenario.disable", scenario_id=identifier)["ok"]
+        assert not c.call("scenario.enable", scenario_id=identifier)["ok"]
+        assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
+        grant = menu(admin, entry, "native_management")
+        assert submit(admin, grant, {"allow": False, "confirm": True}, options)["reason"] == "native_management_revoked"
+        assert not c.call("scenario.list")["ok"]
+        assert not c.call("capabilities")["result"]["scenario_management_available"]
+        print("PASS: real component native management, explicit HA grant and revocation", flush=True)
         assert not c.call("command.prepare", action="stop")["ok"]
         assert not c.call("command.prepare", action="button.press")["ok"]
         prepared = c.call("command.prepare", action="start")["result"]

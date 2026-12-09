@@ -1,6 +1,6 @@
 """Limited authenticated gateway on the existing HA HTTP listener.
 
-Scenario mutations and vehicle command transmission are not enabled.
+Manual commands and explicitly delegated native scenario management are scoped.
 No HA authentication credentials cross this view. Not a released API.
 """
 import asyncio
@@ -77,9 +77,9 @@ class GatewayView(HomeAssistantView):
                     and self.hass.data.get(DOMAIN)
                     and store.ready)
 
-    def scenario_adapter(self):
-        # Only the disposable lab subclass supplies a native transport.
-        return None
+    def scenario_adapter(self, session, permission):
+        from .native_management import management_adapter
+        return management_adapter(self.hass, session, permission)
 
     async def tls_context(self, store):
         async with self._cert_lock:

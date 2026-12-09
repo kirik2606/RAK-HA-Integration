@@ -28,7 +28,8 @@
         "menu_options": {
           "addresses": "Connection addresses",
           "pair": "Pair a phone",
-          "phones": "Manage phones"
+          "phones": "Manage phones",
+          "native_management": "Temporary scenario management"
         }
       },
       "addresses": {
@@ -69,6 +70,14 @@
           "revoke": "Revoke access",
           "confirm": "Confirm change"
         }
+      },
+      "native_management": {
+        "title": "Authorize scenario management",
+        "description": "For five minutes, permit phones with the respective permissions to create, read and delete this vehicle’s native HA scenarios. This does not authorize autonomous execution. Revoked on unload, revocation or expiry.",
+        "data": {
+          "allow": "Allow (off to revoke)",
+          "confirm": "Confirm"
+        }
       }
     },
     "error": {
@@ -85,7 +94,10 @@
       "no_phones": "No paired phones.",
       "phone_unavailable": "Phone unavailable.",
       "phone_saved": "Changes saved.",
-      "secure_admin_required": "Open HA through trusted HTTPS or directly on the local HA console to pair a phone."
+      "secure_admin_required": "Open HA through trusted HTTPS or directly on the local HA console to pair a phone.",
+      "native_management_granted": "Scenario management granted for five minutes.",
+      "native_management_revoked": "Scenario management grant revoked.",
+      "native_management_unavailable": "Native local HTTP transport or administrator session unavailable."
     }
   },
   "selector": {

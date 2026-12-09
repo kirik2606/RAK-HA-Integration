@@ -45,7 +45,7 @@ async def async_setup_entry(hass, entry):
             url = "/api/rak_ha_lab/v1/connect"
             name = "api:rak_ha_lab:connect"
 
-            def scenario_adapter(self):
+            def scenario_adapter(self, session, permission):
                 return lab_scenario_adapter(self.hass)
         gateway = LabGateway(hass)
         hass.http.register_view(gateway)

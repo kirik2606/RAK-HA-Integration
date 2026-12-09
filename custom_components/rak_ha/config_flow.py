@@ -3,11 +3,14 @@ import probatio
 
 from hass_nabucasa import remote
 from homeassistant import config_entries
+from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID
 from homeassistant.helpers import selector
 from homeassistant.helpers.http import current_request
 
 from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
 from .pairing import PairingError
+from .native_management import grant_management, revoke_management
+from .scenario_ownership import OwnershipError
 from .qr_form import invitation_schema
 from .security_store import PERMISSIONS, SecurityStorageError
 
@@ -113,7 +116,40 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management"])
+
+    async def async_step_native_management(self, user_input=None):
+        admin = self._admin()
+        if admin is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                return self.async_show_form(
+                    step_id="native_management", errors={"confirm": "confirmation_required"},
+                    data_schema=self._management_schema())
+            entry_id = self.config_entry.entry_id
+            if user_input.get("allow") is False:
+                revoke_management(self.hass, entry_id)
+                return self.async_abort(reason="native_management_revoked")
+            request = current_request.get()
+            try:
+                # The actual HA auth middleware supplies this refresh ID.
+                # Never accept a token or ID from options/phone input.
+                grant_management(self.hass, entry_id, admin,
+                                 request.get(KEY_HASS_REFRESH_TOKEN_ID))
+            except OwnershipError:
+                return self.async_abort(reason="native_management_unavailable")
+            return self.async_abort(reason="native_management_granted")
+        return self.async_show_form(step_id="native_management", data_schema=self._management_schema())
+
+    @staticmethod
+    def _management_schema():
+        return probatio.Schema({
+            probatio.Required("allow", default=False): selector.BooleanSelector(),
+            probatio.Required("confirm", default=False): selector.BooleanSelector(),
+        })
 
     async def async_step_addresses(self, user_input=None):
         if self._admin() is None:

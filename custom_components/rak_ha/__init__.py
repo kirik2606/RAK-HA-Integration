@@ -81,6 +81,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entries = hass.data.get(DOMAIN)
     if entries is not None:
         entries.pop(entry.entry_id, None)
+        from .native_management import revoke_management
+        revoke_management(hass, entry.entry_id)
         pairing = hass.data.get(PAIRING_RUNTIME)
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)

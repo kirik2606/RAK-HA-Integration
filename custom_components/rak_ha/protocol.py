@@ -113,7 +113,7 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None, generation=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
@@ -191,6 +191,10 @@ class Protocol:
                 result = self.session.capabilities()
                 result["vehicle_data_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.read"))
+                result["scenario_management_available"] = any(
+                    self.scenarios(self.session, permission) is not None
+                    for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
+                    if self.session.permits(permission))
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
                 result["events_available"] = (
@@ -252,7 +256,12 @@ class Protocol:
             elif op in ("scenario.list", "scenario.create", "scenario.get", "scenario.copy", "scenario.delete",
                         "scenario.disable", "scenario.enable"):
                 # The provider is supplied by trusted server code only.
-                adapter = self.scenarios()
+                permission = {"scenario.list": "scenario.read", "scenario.get": "scenario.read",
+                              "scenario.copy": "scenario.create", "scenario.create": "scenario.create",
+                              "scenario.delete": "scenario.delete", "scenario.disable": "scenario.control",
+                              "scenario.enable": "scenario.control"}[op]
+                self.session.authorized_entry(permission)
+                adapter = self.scenarios(self.session, permission)
                 if adapter is None:
                     raise OwnershipError("Native scenario management unavailable")
                 if op == "scenario.list":
@@ -289,7 +298,7 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None, generation=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
     protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection, generation)
     try:

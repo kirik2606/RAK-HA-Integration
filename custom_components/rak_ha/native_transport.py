@@ -1,6 +1,6 @@
-"""Experimental native HA transport for the isolated loopback CI environment.
+"""Native HA transport restricted to a verified local HTTP listener.
 
-No production setup, persistent credential, custom YAML writer, arbitrary URL,
+No persistent credential, custom YAML writer, arbitrary URL,
 service or full HA lifecycle operation. A real authenticated administrator
 must explicitly supply a temporary grant. The caller must enforce object
 ownership and the phone's independent permissions before each operation.
@@ -18,7 +18,6 @@ from .native_scenarios import action_matches, native_id
 from .scenario_ownership import OwnershipError
 from .security_store import canonical_uuid
 
-BASE = "http://127.0.0.1:8123"
 CONFIG = "/api/config/automation/config/"
 MAX_RESPONSE = 65536
 GRANT_SECONDS = 300
@@ -63,16 +62,31 @@ def scenario_uuid(key):
     return identifier
 
 
+def native_base(hass):
+    """Only HA's existing local HTTP listener. Direct HA TLS is unsupported
+    here; never turn off TLS verification or fall back to another listener.
+    """
+    http = hass.http
+    hosts = http.server_host
+    port = http.server_port
+    if (http.ssl_certificate is not None or http.context is not None
+            or (hosts is not None and not any(host in ("127.0.0.1", "0.0.0.0") for host in hosts))
+            or type(port) is not int or not 1 <= port <= 65535):
+        raise OwnershipError("Native local transport unavailable")
+    return f"http://127.0.0.1:{port}"
+
+
 class LoopbackNativeTransport:
-    """Fixed native endpoints only. Internal use in disposable HA CI."""
+    """Fixed native endpoints only; explicit live administrator grant."""
 
     def __init__(self, hass, grant, live):
         self.hass = hass
         self.grant = grant
         self.live = live
+        self.base = native_base(hass)
 
     def _refresh(self):
-        if not self.live():
+        if not self.live() or native_base(self.hass) != self.base:
             raise OwnershipError("Native authorization unavailable")
         return self.grant.refresh(self.hass)
 
@@ -83,7 +97,7 @@ class LoopbackNativeTransport:
             # No redirects or environment proxy. Never return credentials.
             async with ClientSession(trust_env=False, cookie_jar=DummyCookieJar(),
                                      timeout=ClientTimeout(total=10)) as client:
-                async with client.request(method, BASE + path, json=body,
+                async with client.request(method, self.base + path, json=body,
                                           headers={"Authorization": "Bearer " + token},
                                           allow_redirects=False) as response:
                     if response.status == 404 and missing:
