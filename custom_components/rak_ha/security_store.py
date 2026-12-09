@@ -1,6 +1,6 @@
 """Persistent identity and deny-by-default permission schema.
 
-No pairing, sessions, endpoints or permission mutation is exposed at this stage.
+Internal registration and revocation only; no external endpoints.
 """
 from asyncio import Lock
 from copy import deepcopy
@@ -164,3 +164,48 @@ class SecurityStore:
         client = self._data["clients"].get(client_id)
         return bool(client and not client["revoked"] and client["entry_id"] == entry_id
                     and permission in client["permissions"])
+
+    def identity(self):
+        if self._data is None:
+            raise SecurityStorageError("Security state unavailable")
+        key = serialization.load_pem_private_key(
+            self._data["private_key"].encode("ascii"), password=None)
+        return self._data["server_id"], key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    async def async_register(self, entry_id, public_key, permissions):
+        """Trusted internal caller only, after explicit administrator approval."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            data = deepcopy(self._data)
+            client_id = str(uuid4())
+            data["clients"][client_id] = {
+                "entry_id": entry_id, "public_key": public_key,
+                "permissions": sorted(permissions), "revoked": False,
+            }
+            validate(data)
+            await self._commit(data)
+            return client_id
+
+    async def async_revoke(self, client_id, entry_id):
+        """Revocation is scoped to the original vehicle binding."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            client = self._data["clients"].get(client_id)
+            if client is None or client["entry_id"] != entry_id:
+                return False
+            if client["revoked"]:
+                return True
+            data = deepcopy(self._data)
+            data["clients"][client_id]["revoked"] = True
+            await self._commit(data)
+            return True
+
+    async def _commit(self, data):
+        # Deny access while writing; any write failure/cancellation leaves
+        # this instance unavailable rather than trusting stale permissions.
+        self._data = None
+        await self._save(data)
+        self._data = deepcopy(data)
