@@ -49,6 +49,7 @@ async def async_setup_entry(hass, entry):
         websocket_api.async_register_command(hass, lab_certificate)
         websocket_api.async_register_command(hass, lab_ledger)
         websocket_api.async_register_command(hass, lab_journal)
+        websocket_api.async_register_command(hass, lab_native_compile)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -142,3 +143,24 @@ async def lab_journal(hass, connection, msg):
     manual = await ledger.async_record_blocked(scope, "start", "manual")
     automatic = await ledger.async_record_blocked(scope, "start", "automatic")
     connection.send_result(msg["id"], {"manual": manual, "automatic": automatic})
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/native_compile"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_native_compile(hass, connection, msg):
+    """Generate only a synthetic configuration. No service is executed."""
+    from uuid import uuid4
+    from custom_components.rak_ha import active_binding
+    from custom_components.rak_ha.native_scenarios import compile_native, native_entity
+    entries = [e for e in hass.config_entries.async_entries("rak_ha")
+               if active_binding(hass, e.entry_id)]
+    if len(entries) != 1:
+        connection.send_error(msg["id"], "denied", "Synthetic binding unavailable")
+        return
+    spec = {"name": "RAK HA synthetic native test",
+            "trigger": {"type": "time", "at": "08:00", "weekdays": [0, 1]},
+            "conditions": {"field": "ignition", "operator": "eq", "value": False},
+            "action": "start"}
+    result = compile_native(spec, str(uuid4()), 0,
+                            lambda field: native_entity(hass, entries[0].data, field))
+    connection.send_result(msg["id"], result)

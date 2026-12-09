@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "native_automation"))
-from test_native import await_startup, create_owner, expect, make_nonadmin, request, ws_call
+from test_native import await_startup, create_owner, expect, make_nonadmin, request, ws_call, await_entity, current_entity
 from test_gateway import test_route
 
 FLOW = "/api/config/config_entries/flow"
@@ -171,6 +171,32 @@ def test_native_pairing_ui(admin, ordinary, entry):
     print("PASS: native administrator QR, proof/approval, persisted permissions, reload and revocation", flush=True)
 
 
+def test_compiled_native(admin, ordinary):
+    denied = ws_call(ordinary, type="rak_ha_foundation_lab/native_compile")
+    assert not denied["success"]
+    compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile")
+    assert compiled["success"]
+    config = compiled["result"]
+    key = config.pop("id")
+    path = "/api/config/automation/config/" + key
+    expect("POST", path, 200, token=admin, body=config)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert saved["actions"] == config["actions"]
+    assert saved["triggers"] == config["triggers"]
+    assert saved["initial_state"] is False
+    # Native enable works, but an explicit initial_state is reapplied on reload.
+    entity = current_entity(admin, key)["entity_id"]
+    expect("POST", "/api/services/automation/turn_on", 200, token=admin,
+           body={"entity_id": entity})
+    assert current_entity(admin, key)["state"] == "on"
+    expect("POST", path, 200, token=admin, body=config)
+    await_entity(admin, key, present=True)
+    expect("DELETE", path, 200, token=admin)
+    await_entity(admin, key, present=False)
+    print("PASS: compiled native HA config, disabled creation, native enable, initial_state reload behavior and delete", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -220,6 +246,7 @@ def main():
         "api_available": False, "commands_available": False, "scenarios_available": False,
     }
     test_security_store(admin, entry)
+    test_compiled_native(admin, ordinary)
     assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="reserve")["success"]
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
