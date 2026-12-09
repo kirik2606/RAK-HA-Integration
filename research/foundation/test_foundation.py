@@ -185,6 +185,11 @@ def test_compiled_native(admin, ordinary):
     assert saved["actions"] == config["actions"]
     assert saved["triggers"] == config["triggers"]
     assert saved["initial_state"] is False
+    services = expect("GET", "/api/services", 200, token=admin)
+    assert any(item["domain"] == "rak_ha" and "execute_scenario" in item["services"] for item in services)
+    # The actual service must reject direct invocation even with an admin.
+    expect("POST", "/api/services/rak_ha/execute_scenario", (400, 500), token=admin,
+           body={"scenario_id": key.removeprefix("rak_ha_"), "operation": "start"})
     saved["id"] = key
     def ownership(op):
         return ws_call(admin, type="rak_ha_foundation_lab/ownership", operation=op, config=saved)

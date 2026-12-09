@@ -56,6 +56,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[SCENARIO_OBSERVER] = NativeDeletionObserver(hass, scenarios)
     if PAIRING_RUNTIME not in hass.data:
         hass.data[PAIRING_RUNTIME] = Pairing(runtime, lambda entry_id: active_binding(hass, entry_id))
+    from .guarded_action import SERVICE, register_guarded_action
+    if not hass.services.has_service(DOMAIN, SERVICE):
+        register_guarded_action(hass)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = True
     return True
 
@@ -68,6 +71,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)
         if not entries:
+            from .guarded_action import SERVICE
+            hass.services.async_remove(DOMAIN, SERVICE)
             hass.data.pop(DOMAIN, None)
             hass.data.pop(PAIRING_RUNTIME, None)
             hass.data.pop(SECURITY_RUNTIME, None)

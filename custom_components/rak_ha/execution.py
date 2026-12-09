@@ -5,7 +5,7 @@ commit. Reservation is not a safety authorization. No network API/service.
 """
 from asyncio import Lock
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -63,7 +63,8 @@ def validate(data):
         for key, vehicle in data["vehicles"].items():
             if not re.fullmatch(r"[a-f0-9]{64}", key):
                 raise ValueError
-            if set(vehicle) != {"last_at", "starts", "journal"}:
+            if set(vehicle) not in ({"last_at", "starts", "journal"},
+                                    {"last_at", "starts", "journal", "windows"}):
                 raise ValueError
             last = timestamp(vehicle["last_at"])
             starts = [timestamp(t) for t in vehicle["starts"]]
@@ -71,13 +72,26 @@ def validate(data):
                     or any(t > last for t in starts)
                     or any(b - a < timedelta(hours=1) for a, b in zip(starts, starts[1:]))):
                 raise ValueError
+            windows = vehicle.get("windows", {})
+            if type(windows) is not dict or len(windows) > 10000:
+                raise ValueError
+            for key, value in windows.items():
+                identifier, day = key.split(":", 1)
+                canonical_uuid(identifier)
+                if date.fromisoformat(day).isoformat() != day or timestamp(value) > last:
+                    raise ValueError
             journal = vehicle["journal"]
             if not isinstance(journal, list) or len(journal) > MAX_JOURNAL:
                 raise ValueError
             seen = set()
             for row in journal:
-                if set(row) != {"attempt_id", "at", "action", "origin", "status"}:
+                base = {"attempt_id", "at", "action", "origin", "status"}
+                if set(row) not in (base, base | {"scenario_id"}):
                     raise ValueError
+                if "scenario_id" in row:
+                    canonical_uuid(row["scenario_id"])
+                    if row["origin"] != "automatic":
+                        raise ValueError
                 identifier = canonical_uuid(row["attempt_id"])
                 if (identifier in seen or timestamp(row["at"]) > last
                         or row["action"] not in ACTIONS
@@ -120,6 +134,8 @@ def prune(vehicle, now):
     vehicle["journal"] = [
         row for row in vehicle["journal"] if timestamp(row["at"]) >= now - RETENTION
     ][-MAX_JOURNAL:]
+    vehicle["windows"] = {key: value for key, value in vehicle.get("windows", {}).items()
+                          if timestamp(value) >= now - START_RETENTION}
     # Keep several days, including DST and timezone boundary changes.
     vehicle["starts"] = [
         value for value in vehicle["starts"] if timestamp(value) >= now - START_RETENTION
@@ -142,8 +158,21 @@ def prepare_vehicle(data, scope, now):
     return vehicle, now
 
 
-def reserve_start(data, scope, now, zone):
+def reserve_start(data, scope, now, zone, *, scenario_id=None, trigger=None):
     vehicle, now = prepare_vehicle(data, scope, now)
+    window_key = None
+    if scenario_id is not None:
+        canonical_uuid(scenario_id)
+    if trigger is not None:
+        if scenario_id is None:
+            raise ValueError("Scenario ID required")
+        from .trigger_evidence import interval_window
+        day = interval_window(trigger, now.astimezone(zone))
+        if day is None:
+            raise LimitDenied("Outside interval window")
+        window_key = scenario_id + ":" + day
+        if window_key in vehicle["windows"]:
+            raise LimitDenied("Window already used")
     starts = [timestamp(t) for t in vehicle["starts"]]
     if starts and now - starts[-1] < timedelta(hours=1):
         raise LimitDenied("Minimum interval")
@@ -152,12 +181,16 @@ def reserve_start(data, scope, now, zone):
         raise LimitDenied("Daily start limit")
     attempt = str(uuid4())
     vehicle["starts"].append(now.isoformat())
+    if window_key is not None:
+        vehicle["windows"][window_key] = now.isoformat()
     # Unknown from the first durable reservation: interruption never grants
     # another attempt. There is deliberately no command transmission here.
     vehicle["journal"].append({
         "attempt_id": attempt, "at": now.isoformat(), "action": "start",
         "origin": "automatic", "status": "unknown",
     })
+    if scenario_id is not None:
+        vehicle["journal"][-1]["scenario_id"] = scenario_id
     prune(vehicle, now)
     return attempt
 
@@ -207,7 +240,7 @@ class ExecutionLedger:
         await self._save(data)
         self._data = deepcopy(data)
 
-    async def async_reserve_auto_start(self, scope, *, now=None):
+    async def async_reserve_auto_start(self, scope, *, now=None, scenario_id=None, trigger=None):
         """Trusted internal caller only; never grants permission to execute."""
         async with self.lock:
             if self._data is None:
@@ -217,14 +250,19 @@ class ExecutionLedger:
                 zone = ZoneInfo(self.hass.config.time_zone)
             except Exception:
                 raise ExecutionError("Time zone unavailable") from None
-            attempt = reserve_start(data, scope, now or datetime.now(timezone.utc), zone)
+            attempt = reserve_start(data, scope, now or datetime.now(timezone.utc), zone,
+                                    scenario_id=scenario_id, trigger=trigger)
             await self._commit(data)
             return attempt
 
-    async def async_record_blocked(self, scope, action, origin, *, now=None):
+    async def async_record_blocked(self, scope, action, origin, *, now=None, scenario_id=None):
         """Record a refusal, without consuming a start attempt."""
         if action not in ACTIONS or origin not in ("manual", "automatic"):
             raise ValueError("Unsupported operation")
+        if scenario_id is not None:
+            canonical_uuid(scenario_id)
+            if origin != "automatic":
+                raise ValueError("Scenario origin mismatch")
         async with self.lock:
             if self._data is None:
                 raise ExecutionError("Ledger unavailable")
@@ -235,6 +273,8 @@ class ExecutionLedger:
                 "attempt_id": attempt, "at": now.isoformat(), "action": action,
                 "origin": origin, "status": "blocked",
             })
+            if scenario_id is not None:
+                vehicle["journal"][-1]["scenario_id"] = scenario_id
             prune(vehicle, now)
             await self._commit(data)
             return attempt

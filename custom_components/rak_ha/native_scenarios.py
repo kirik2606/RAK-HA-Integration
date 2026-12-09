@@ -4,6 +4,8 @@ Only a strictly representable subset is compiled. Input is validated logical
 fields, and the trusted resolver returns registry-verified entity IDs.
 The generated action is NOT registered in the production integration.
 """
+import re
+
 from homeassistant.helpers import config_validation as cv
 
 from .scenarios import InvalidScenario, validate_scenario, NUMERIC_FIELDS, BINARY_FIELDS
@@ -12,6 +14,7 @@ from .telemetry import FIELDS, resolve_entity
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 ACTION = "rak_ha.execute_scenario"
+INTERVAL_ID = re.compile(r"rak_interval_([0-9]{4})_([0-9]{4})_([0-9]{1,4})_([0-6]{1,7})")
 
 
 def native_id(scenario_id):
@@ -48,6 +51,40 @@ def condition(node, entity):
             ("above" if op == "gt" else "below"): value}
 
 
+def interval_parts(trigger):
+    """Native time slots anchored to the start, including midnight."""
+    start = int(trigger["start"][:2]) * 60 + int(trigger["start"][3:])
+    end = int(trigger["end"][:2]) * 60 + int(trigger["end"][3:])
+    duration = (end - start) % 1440
+    slots = [(start + offset) % 1440 for offset in range(0, duration, trigger["minutes"])]
+    weekdays = trigger["weekdays"]
+    identifier = ("rak_interval_" + trigger["start"].replace(":", "") + "_"
+                  + trigger["end"].replace(":", "") + "_" + str(trigger["minutes"])
+                  + "_" + "".join(str(day) for day in weekdays))
+    native = {"trigger": "time", "id": identifier,
+              "at": [f"{minute // 60:02d}:{minute % 60:02d}:00" for minute in slots]}
+    # The weekday of the window start is authoritative. Generate only this
+    # closed template, never accept an arbitrary template from the phone.
+    # HA itself schedules the time slots. No custom timer or scheduler.
+    days = repr(weekdays)
+    if start < end:
+        expression = "{{ now().weekday() in " + days + " }}"
+    else:
+        expression = ("{{ ((now().weekday() - (1 if now().hour * 60 + "
+                      "now().minute < " + str(end) + " else 0)) % 7) in " + days + " }}")
+    return native, {"condition": "template", "value_template": expression}
+
+
+def parse_interval_id(identifier):
+    match = INTERVAL_ID.fullmatch(identifier) if isinstance(identifier, str) else None
+    if match is None:
+        raise InvalidScenario("Unsupported interval identifier")
+    start, end, minutes, days = match.groups()
+    return {"type": "interval", "start": start[:2] + ":" + start[2:],
+            "end": end[:2] + ":" + end[2:], "minutes": int(minutes),
+            "weekdays": [int(day) for day in days]}
+
+
 def compile_native(spec, scenario_id, existing_count, resolver):
     """Return one disabled native automation. No external I/O or execution."""
     validate_scenario(spec, existing_count)
@@ -61,6 +98,7 @@ def compile_native(spec, scenario_id, existing_count, resolver):
 
     trigger = spec["trigger"]
     kind = trigger["type"]
+    gate = None
     if kind == "time":
         native = {"trigger": "time", "at": trigger["at"] + ":00",
                   "weekday": [WEEKDAYS[day] for day in trigger["weekdays"]]}
@@ -71,13 +109,15 @@ def compile_native(spec, scenario_id, existing_count, resolver):
     elif kind == "threshold":
         native = {"trigger": "numeric_state", "entity_id": entity(trigger["field"]),
                   trigger["direction"]: trigger["value"]}
+    elif kind == "interval":
+        native, gate = interval_parts(trigger)
     else:
-        # A HA time_pattern is not an arbitrary interval anchored to its
-        # window. Never silently replace requested semantics.
-        raise InvalidScenario("Interval compilation not established")
+        raise InvalidScenario("Unsupported trigger")
     if kind in ("transition", "threshold") and trigger["hold_seconds"]:
         native["for"] = {"seconds": trigger["hold_seconds"]}
     conditions = [] if spec["conditions"] is None else [condition(spec["conditions"], entity)]
+    if gate is not None:
+        conditions.insert(0, gate)
     return {"id": key, "alias": spec["name"], "triggers": [native],
             "conditions": conditions,
             "actions": [{"action": ACTION, "data": {"scenario_id": scenario_id, "operation": spec["action"]}}],
@@ -148,12 +188,18 @@ def logical_spec(config, scenario_id, resolver):
     try:
         triggers = config["triggers"]
         conditions = config["conditions"]
-        if type(triggers) is not list or len(triggers) != 1 or type(conditions) is not list or len(conditions) > 1:
+        if type(triggers) is not list or len(triggers) != 1 or type(conditions) is not list or len(conditions) > 2:
             raise InvalidScenario("Unsupported native structure")
         trigger = triggers[0]
         kind = trigger["trigger"]
         hold = trigger.get("for", {}).get("seconds", 0)
-        if kind == "time":
+        if kind == "time" and "id" in trigger:
+            logical = parse_interval_id(trigger["id"])
+            if not conditions:
+                raise InvalidScenario("Interval gate missing")
+            # Full native configuration will be round-trip checked below.
+            conditions = conditions[1:]
+        elif kind == "time":
             logical = {"type": "time", "at": trigger["at"][:5],
                        "weekdays": [WEEKDAYS.index(day) for day in trigger["weekday"]]}
         elif kind == "state":
@@ -170,6 +216,8 @@ def logical_spec(config, scenario_id, resolver):
                        "direction": direction, "value": trigger[direction], "hold_seconds": hold}
         else:
             raise InvalidScenario("Unsupported native trigger")
+        if len(conditions) > 1:
+            raise InvalidScenario("Unsupported native conditions")
         spec = {"name": config["alias"], "trigger": logical,
                 "conditions": read_condition(conditions[0]) if conditions else None,
                 "action": config["actions"][0]["data"]["operation"]}

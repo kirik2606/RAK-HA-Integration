@@ -49,6 +49,22 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(vehicle["journal"], [])
         validate(self.data)
 
+    def test_interval_window_survives_journal_cleanup(self):
+        identifier = str(uuid4())
+        trigger = {"type": "interval", "minutes": 5, "start": "22:00",
+                   "end": "06:00", "weekdays": [1]}
+        base = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
+        reserve_start(self.data, self.scope, base, self.zone, scenario_id=identifier, trigger=trigger)
+        vehicle = self.data["vehicles"][self.scope]
+        self.assertEqual(vehicle["journal"][0]["scenario_id"], identifier)
+        vehicle["journal"].clear()
+        # Midnight is not a new window, and purging the display journal is
+        # not authorization to reserve another attempt.
+        with self.assertRaises(LimitDenied):
+            reserve_start(self.data, self.scope, base + timedelta(hours=4), self.zone,
+                          scenario_id=identifier, trigger=trigger)
+        validate(self.data)
+
     def test_separate_vehicles(self):
         a = reserve_start(self.data, self.scope, self.base, self.zone)
         b = reserve_start(self.data, vehicle_scope("another"), self.base, self.zone)

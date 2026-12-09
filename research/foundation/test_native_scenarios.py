@@ -1,7 +1,7 @@
 """Pure candidate compiler checks; real HA config roundtrip is separate."""
 import unittest
 from uuid import uuid4
-from custom_components.rak_ha.native_scenarios import compile_native, action_matches
+from custom_components.rak_ha.native_scenarios import compile_native, action_matches, logical_spec
 from custom_components.rak_ha.scenarios import InvalidScenario
 
 
@@ -34,8 +34,17 @@ class NativeTests(unittest.TestCase):
         spec = self.spec()
         spec["trigger"] = {"type": "interval", "minutes": 7,
                            "start": "22:00", "end": "06:00", "weekdays": [0]}
+        # An arbitrary seven-minute interval is now exactly represented
+        # by a single native time trigger with a fixed set of slots.
+        key = str(uuid4())
+        spec["conditions"] = None
+        config = compile_native(spec, key, 0, self.resolve)
+        self.assertEqual(config["triggers"][0]["at"][:3], ["22:00:00", "22:07:00", "22:14:00"])
+        self.assertIn("00:06:00", config["triggers"][0]["at"])
+        self.assertEqual(logical_spec(config, key, self.resolve), spec)
+        config["conditions"][0]["value_template"] = "{{ true }}"
         with self.assertRaises(InvalidScenario):
-            compile_native(spec, str(uuid4()), 0, self.resolve)
+            logical_spec(config, key, self.resolve)
 
     def test_native_state_and_numeric_triggers(self):
         for trigger in (
