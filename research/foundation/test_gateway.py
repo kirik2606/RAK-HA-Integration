@@ -130,9 +130,8 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     time.sleep(3)  # Recorder commit interval in disposable HA is one second.
     end = datetime.now(timezone.utc)
     query = {"field": "speed", "start": start.isoformat(), "end": end.isoformat()}
-    pair = menu(admin, entry, "pair")
-    assert pair["type"] == "form", pair.get("reason")
-    form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, options)
+    form = menu(admin, entry, "pair")
+    assert form["step_id"] == "confirm"
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     # JVM client gets only the public key from the QR, never the additional
     # certificate used by the Python fixture. No invitation secret is sent.
@@ -170,6 +169,14 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
         assert c.call("vehicle.state")["result"]["fields"]["speed"]["value"] == expected_speed
+        caps = c.call("capabilities")["result"]
+        assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
+        assert c.call("scenario.list")["ok"]
+        assert c.call("vehicle.location")["ok"]
+        phones = menu(admin, entry, "phones")
+        phone = submit(admin, phones, {"client": client}, options)
+        assert submit(admin, phone, {"permissions": ["vehicle_read"], "revoke": False,
+                                     "confirm": True}, options)["reason"] == "phone_saved"
         assert not c.call("scenario.list")["ok"]
         assert not c.call("vehicle.location")["ok"]
         assert c.call("session.close")["ok"]
@@ -307,10 +314,6 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("vehicle.history", **{**query, "start": "2020-01-01T00:00:00+00:00"})["ok"]
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
-        assert not c.call("scenario.list")["ok"]
-        assert not c.call("capabilities")["result"]["scenario_management_available"]
-        grant = menu(admin, entry, "native_management")
-        assert submit(admin, grant, {"allow": True, "confirm": True}, options)["reason"] == "native_management_granted"
         assert c.call("capabilities")["result"]["scenario_management_available"]
         assert c.call("scenario.list")["result"]["scenarios"] == []
         created = c.call("scenario.create", spec=spec)["result"]
@@ -333,8 +336,15 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
-    # A config entry reload invalidates connections, not an explicit
-    # administrator grant tied to a still-valid HA auth session.
+    # Simulate the prior 1.0.0 persisted normal admin delegation and migrate.
+    # A revoked phone and a restricted active phone already exist.
+    before = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                     entry_id=entry, legacy=False)["result"]
+    assert before["system"] and before["accounts"] == 1
+    old = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                  entry_id=entry, legacy=True)["result"]
+    assert not old["system"] and old["accounts"] == 0
+    assert old["clients_digest"] == before["clients_digest"]
     expect("POST", "/api/config/config_entries/entry/" + entry + "/reload", 200, token=admin)
     for _ in range(60):
         entries = expect("GET", "/api/config/config_entries/entry?domain=rak_ha", 200, token=admin)
@@ -343,6 +353,10 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         time.sleep(0.5)
     else:
         raise AssertionError("Entry did not reload")
+    migrated = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                       entry_id=entry, legacy=False)["result"]
+    assert migrated == before, "Legacy migration changed phone permissions or duplicated system accounts"
+    print("PASS: persisted legacy admin delegation migration, unchanged restricted/revoked phones", flush=True)
     # HA recreates the inner self-signed certificate on runtime reload.
     # The long-term SPKI remains pinned to the original QR in channel().
     production_certificate = ws_call(
@@ -351,11 +365,13 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert login(c, client)["ok"]
         assert c.call("capabilities")["result"]["scenario_management_available"]
         assert c.call("scenario.list")["result"]["scenarios"] == []
-        grant = menu(admin, entry, "native_management")
-        assert submit(admin, grant, {"allow": False, "confirm": True}, options)["reason"] == "native_management_revoked"
+        phones = menu(admin, entry, "phones")
+        phone = submit(admin, phones, {"client": client}, options)
+        assert submit(admin, phone, {"permissions": ["command_start"], "revoke": False,
+                                     "confirm": True}, options)["reason"] == "phone_saved"
         assert not c.call("scenario.list")["ok"]
         assert not c.call("capabilities")["result"]["scenario_management_available"]
-        print("PASS: real component native management, explicit HA grant and revocation", flush=True)
+        print("PASS: real component persistent native management and per-phone revocation", flush=True)
         assert not c.call("command.prepare", action="stop")["ok"]
         assert not c.call("command.prepare", action="button.press")["ok"]
         prepared = c.call("command.prepare", action="start")["result"]

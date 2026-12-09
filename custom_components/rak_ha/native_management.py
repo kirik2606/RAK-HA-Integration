@@ -1,36 +1,70 @@
-"""Native management delegated by a live, explicitly consenting HA administrator.
+"""Persistent HA-native management under an integration-owned local account.
 
-Store only the reference to HA's own existing normal refresh session, in
-the private RAK HA security store. No access/refresh token material is
-persisted or returned to the phone. Every request revalidates the session,
-vehicle binding, phone permission and grant revision.
+Only HA's auth store contains the system credential. RAK HA stores references,
+never exposes HA credentials or arbitrary HA access to a phone.
 """
+from asyncio import Lock
+from datetime import timedelta
+
+from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.auth.models import TOKEN_TYPE_SYSTEM
 from . import SCENARIO_RUNTIME, SECURITY_RUNTIME, EXECUTION_RUNTIME, active_binding, binding_generation
 from .const import CONF_AUTONOMOUS_ALLOWED, DOMAIN
 from .native_adapter import NativeScenarioAdapter
 from .native_scenarios import native_entity
-from .native_transport import NativeGrant, LoopbackNativeTransport, native_base
+from .native_transport import (NativeGrant, LoopbackNativeTransport,
+                               SYSTEM_USER_PREFIX, system_user_matches)
 from .scenario_ownership import OwnershipError
 from .security_store import SecurityStorageError
 from .sessions import SessionError
 
 
-async def grant_management(hass, entry_id, user, refresh_id):
-    if binding_generation(hass, entry_id) is None:
-        raise OwnershipError("Native authorization unavailable")
-    runtime = hass.data.get(SECURITY_RUNTIME)
-    if runtime is None or not runtime.ready:
-        raise OwnershipError("Native authorization unavailable")
-    native_base(hass)
-    grant = NativeGrant.from_admin(hass, entry_id, user, refresh_id, persistent=True)
-    await runtime.async_set_native_grant(entry_id, grant.admin_id, grant.refresh_id)
+AUTH_LOCK = "rak_ha.native_auth_lock"
 
 
-async def revoke_management(hass, entry_id):
-    runtime = hass.data.get(SECURITY_RUNTIME)
-    if runtime is None or not runtime.ready:
-        raise OwnershipError("Native authorization unavailable")
-    await runtime.async_set_native_grant(entry_id)
+async def ensure_management(hass, entry_id):
+    """Provision on trusted HA setup/admin pairing, not on a phone request."""
+    async with hass.data.setdefault(AUTH_LOCK, Lock()):
+        runtime = hass.data.get(SECURITY_RUNTIME)
+        if runtime is None or not runtime.ready:
+            raise OwnershipError("Native authorization unavailable")
+        record = runtime.native_grant(entry_id)
+        if record:
+            _revision, admin_id, refresh_id = record
+            refresh = hass.auth.async_get_refresh_token(refresh_id)
+            if refresh is not None and refresh.token_type == TOKEN_TYPE_SYSTEM:
+                # A disabled/demoted service account is never silently repaired.
+                NativeGrant(entry_id, admin_id, refresh_id, None, system=True).refresh(hass)
+                return
+        users = [user for user in await hass.auth.async_get_users()
+                 if user.name == SYSTEM_USER_PREFIX + entry_id]
+        if len(users) > 1 or (users and not system_user_matches(users[0], entry_id)):
+            raise OwnershipError("Native authorization unavailable")
+        if users:
+            user = users[0]
+            if not user.is_active or not user.is_admin:
+                raise OwnershipError("Native authorization unavailable")
+        else:
+            user = await hass.auth.async_create_system_user(
+                SYSTEM_USER_PREFIX + entry_id, group_ids=[GROUP_ID_ADMIN], local_only=True)
+        tokens = list(user.refresh_tokens.values())
+        if any(token.token_type != TOKEN_TYPE_SYSTEM for token in tokens) or len(tokens) > 1:
+            raise OwnershipError("Native authorization unavailable")
+        if tokens:
+            refresh = tokens[0]
+        else:
+            refresh = await hass.auth.async_create_refresh_token(
+                user, access_token_expiration=timedelta(seconds=30))
+        NativeGrant(entry_id, user.id, refresh.id, None, system=True).refresh(hass)
+        await runtime.async_set_native_grant(entry_id, user.id, refresh.id)
+
+
+async def remove_management(hass, entry_id):
+    """Remove only the dedicated HA system account, never a human admin."""
+    async with hass.data.setdefault(AUTH_LOCK, Lock()):
+        for user in await hass.auth.async_get_users():
+            if system_user_matches(user, entry_id):
+                await hass.auth.async_remove_user(user)
 
 
 def autonomous_ready(hass, entry_id):
@@ -83,7 +117,7 @@ def management_adapter(hass, session, permission):
         if record is None or ownership is None or not ownership.ready or generation is None:
             return None
         _grant_id, admin_id, refresh_id = record
-        grant = NativeGrant(entry_id, admin_id, refresh_id, None)
+        grant = NativeGrant(entry_id, admin_id, refresh_id, None, system=True)
 
         def live():
             return (hass.data.get(SECURITY_RUNTIME) is runtime

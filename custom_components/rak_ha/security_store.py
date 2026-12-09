@@ -286,7 +286,8 @@ class SecurityStore:
                 serialization.NoEncryption()).decode("ascii")
             for client in data["clients"].values():
                 client["revoked"] = True
-            data["native_grants"] = {}
+            # Service authorization is independent of the rotated pairing key.
+            # Revoked phones cannot use it, and the recovery hold remains active.
             await self._commit(data)
 
     async def async_change_permissions(self, client_id, entry_id, permissions):

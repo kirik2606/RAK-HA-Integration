@@ -202,11 +202,7 @@ def test_native_pairing_ui(admin, ordinary, entry):
     expect("POST", OPTIONS, (401, 403), token=ordinary, body={"handler": entry})
     empty = menu(admin, entry, "phones")
     assert empty["type"] == "abort" and empty["reason"] == "no_phones"
-    pair = menu(admin, entry, "pair")
-    assert pair["type"] == "form" and pair["step_id"] == "pair", (pair["type"], pair.get("reason"))
-    bad = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": False}, OPTIONS)
-    assert bad["errors"]["trusted"] == "trusted_required"
-    form = submit(admin, bad, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
+    form = menu(admin, entry, "pair")
     assert form["step_id"] == "confirm"
     fields = {f["name"]: f for f in form["data_schema"]}
     qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
@@ -228,6 +224,12 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert len(choices) == 1
     client = choices[0]["value"]
     phone = submit(admin, phones, {"client": client}, OPTIONS)
+    permissions = next(f for f in phone["data_schema"] if f["name"] == "permissions")
+    assert set(permissions["default"]) == {
+        "vehicle_read", "vehicle_history", "vehicle_events", "vehicle_location",
+        "command_guard_on", "command_guard_off", "command_start", "command_stop",
+        "scenario_read", "scenario_create", "scenario_delete", "scenario_control",
+    }
     changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
                                     "revoke": False, "confirm": True}, OPTIONS)
     assert changed["reason"] == "phone_saved"
@@ -388,7 +390,13 @@ def test_native_autonomous_start(admin, entry, label):
         for _ in range(40):
             observed = status()
             if observed == expected:
-                return
+                # The durable journal is written before the HA action returns.
+                # With native mode=single, a new trigger arriving before the
+                # previous run exits is intentionally dropped by HA. Wait for
+                # the actual automation to become idle before firing again.
+                state = expect("GET", "/api/states/" + entity, 200, token=admin)
+                if state["attributes"].get("current") == 0:
+                    return
             time.sleep(0.25)
         # Report only closed-set information from the disposable HA.
         # Do not dump trace variables, config, state attributes or logs;
@@ -397,7 +405,8 @@ def test_native_autonomous_start(admin, entry, label):
         state = state if isinstance(state, dict) else {}
         attributes = state.get("attributes", {})
         print("Native action diagnostic: enabled=" + str(state.get("state") == "on")
-              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered"))),
+              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered")))
+              + ", current_runs=" + str(attributes.get("current")),
               flush=True)
         logs = subprocess.run(["docker", "logs", "--tail", "300", CONTAINER],
                               capture_output=True, text=True, timeout=30)
@@ -567,8 +576,7 @@ def test_server_key_rotation(admin, entry):
     """Actual HA admin flow, synthetic QR, no command or live car."""
     assert menu(admin, entry, "rotate_key")["reason"] == "recovery_unavailable"
     def new_qr():
-        pair = menu(admin, entry, "pair")
-        form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
+        form = menu(admin, entry, "pair")
         fields = {f["name"]: f for f in form["data_schema"]}
         qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
         return form, qr
@@ -577,8 +585,7 @@ def test_server_key_rotation(admin, entry):
                     invitation_id=old["invitation_id"], invitation=old["invitation"],
                     server_id=old["server_id"])
     assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
-    grant = menu(admin, entry, "native_management")
-    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["reason"] == "native_management_granted"
+    assert container_python("from pathlib import Path; import json; print(bool(json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']['native_grants']))") == "True"
     hold = menu(admin, entry, "recovery")
     assert submit(admin, hold, {"hold": True, "confirm": True}, OPTIONS)["reason"] == "recovery_paused"
     rotation = menu(admin, entry, "rotate_key")
@@ -589,7 +596,7 @@ def test_server_key_rotation(admin, entry):
     assert container_python(
         "from pathlib import Path; import json; "
         "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']; "
-        "print(not d['native_grants'] and all(c['revoked'] for c in d['clients'].values()))"
+        "print(bool(d['native_grants']) and all(c['revoked'] for c in d['clients'].values()))"
     ) == "True"
     hold = menu(admin, entry, "recovery")
     assert submit(admin, hold, {"hold": False, "confirm": True}, OPTIONS)["reason"] == "recovery_resumed"
@@ -654,11 +661,14 @@ def main():
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"] == {
         "stage": "api_v1", "binding_available": True, "pairing_available": True,
-        "api_available": True, "commands_available": False, "scenarios_available": False,
+        "api_available": True, "commands_available": False, "scenarios_available": True,
     }
-    # Separate persistent admin permission. It does not enable command
-    # execution or change the phone permissions.
+    # Master switch defaults to enabled for new installations.
+    # The separate management grant menu must not exist.
+    settings = start(admin, entry, OPTIONS)
+    assert "native_management" not in settings["menu_options"]
     auto = menu(admin, entry, "autonomous")
+    assert next(f for f in auto["data_schema"] if f["name"] == "allow")["default"] is True
     denied_auto = submit(admin, auto, {"allow": True, "confirm": False}, OPTIONS)
     assert denied_auto["errors"]["confirm"] == "confirmation_required"
     granted = submit(admin, denied_auto, {"allow": True, "confirm": True}, OPTIONS)
