@@ -1,5 +1,6 @@
 """Run only on a fresh isolated CI HA. No vehicle or phone connection."""
 import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -31,6 +32,76 @@ def loaded(token, domain):
 
 def selection(form):
     return next(field for field in form["data_schema"] if field["name"] == "vehicle")["selector"]["select"]["options"]
+
+
+CONTAINER = "rak-ha-foundation-lab"
+
+
+def container_python(code):
+    result = subprocess.run(["docker", "exec", CONTAINER, "python", "-c", code],
+                            check=True, capture_output=True, text=True, timeout=30)
+    return result.stdout.strip()
+
+
+def security_digest():
+    return container_python(
+        "from pathlib import Path; import json, hashlib, stat; "
+        "p=Path('/config/.storage/rak_ha.security'); raw=p.read_bytes(); "
+        "d=json.loads(raw); assert d['version']==1; "
+        "assert d['data']['clients']=={}; "
+        "assert stat.S_IMODE(p.stat().st_mode)&0o077==0; "
+        "print(hashlib.sha256(raw).hexdigest())"
+    )
+
+
+def await_restart(token):
+    for _ in range(120):
+        try:
+            status, _ = request("GET", "/api/config", token=token)
+            if status == 200:
+                return
+        except (OSError, TimeoutError):
+            pass
+        time.sleep(2)
+    raise AssertionError("HA restart did not finish")
+
+
+def test_security_store(admin, entry):
+    initial = security_digest()
+    assert len(initial) == 64
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    assert security_digest() == initial, "Identity changed on entry reload"
+    subprocess.run(["docker", "restart", CONTAINER], check=True,
+                   capture_output=True, timeout=60)
+    await_restart(admin)
+    loaded(admin, "rak_ha")
+    assert security_digest() == initial, "Identity changed on HA restart"
+    print("PASS: private security store, empty permissions, identity preserved on reload and restart", flush=True)
+
+
+def test_corrupt_store(admin, entry):
+    # Modify only the isolated test container, preserving the original in memory.
+    container_python(
+        "from pathlib import Path; "
+        "p=Path('/config/.storage/rak_ha.security'); "
+        "p.write_bytes(b'{broken synthetic file'); "
+        "print('corrupted')"
+    )
+    status, _ = request("POST", ENTRIES + "/" + entry + "/reload", token=admin)
+    assert status in (200, 400, 500, 503)
+    for _ in range(30):
+        entries = expect("GET", ENTRIES + "?domain=rak_ha", 200, token=admin)
+        if any(e["entry_id"] == entry and e.get("state") in ("setup_error", "setup_retry") for e in entries):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Corrupt security state did not block entry setup")
+    assert container_python(
+        "from pathlib import Path; "
+        "print(Path('/config/.storage/rak_ha.security').read_bytes()==b'{broken synthetic file')"
+    ) == "True", "Corrupt security state was overwritten"
+    print("PASS: corrupt security store blocks setup without replacement", flush=True)
 
 
 def main():
@@ -81,10 +152,12 @@ def main():
         "stage": "foundation", "binding_available": True, "pairing_available": False,
         "api_available": False, "commands_available": False, "scenarios_available": False,
     }
+    test_security_store(admin, entry)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False
     assert loaded(admin, "rak_ha")[0]["entry_id"] == entry
+    test_corrupt_store(admin, entry)
     expect("DELETE", ENTRIES + "/" + entry, 200, token=admin)
     print("PASS: native config and options flow, authorization, duplicate denial, reload, no endpoints, redacted diagnostic, missing source and removal", flush=True)
 
