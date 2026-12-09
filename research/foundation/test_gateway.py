@@ -335,6 +335,10 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         time.sleep(0.5)
     else:
         raise AssertionError("Entry did not reload")
+    # HA recreates the inner self-signed certificate on runtime reload.
+    # The long-term SPKI remains pinned to the original QR in channel().
+    production_certificate = ws_call(
+        admin, type="rak_ha_foundation_lab/certificate")["result"]["production_certificate"]
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
         assert c.call("capabilities")["result"]["scenario_management_available"]
