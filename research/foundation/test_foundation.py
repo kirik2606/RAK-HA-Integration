@@ -220,6 +220,11 @@ def main():
         "api_available": False, "commands_available": False, "scenarios_available": False,
     }
     test_security_store(admin, entry)
+    assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="reserve")["success"]
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="verify")["success"]
+    print("PASS: persisted execution journal and limits after reload", flush=True)
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
     expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)

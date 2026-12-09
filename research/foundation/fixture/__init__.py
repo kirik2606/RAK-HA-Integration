@@ -47,6 +47,7 @@ async def async_setup_entry(hass, entry):
         hass.http.register_view(gateway)
         hass.data["rak_ha_foundation_lab.gateway"] = gateway
         websocket_api.async_register_command(hass, lab_certificate)
+        websocket_api.async_register_command(hass, lab_ledger)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -89,3 +90,38 @@ async def lab_certificate(hass, connection, msg):
     gateway = hass.data["rak_ha_foundation_lab.gateway"]
     _context, pem = await gateway.tls_context(hass.data[SECURITY_RUNTIME])
     connection.send_result(msg["id"], {"certificate": pem.decode("ascii")})
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/ledger", "operation": str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_ledger(hass, connection, msg):
+    """Only CI, synthetic timestamps and vehicle scope. No command execution."""
+    from datetime import datetime, timedelta, timezone
+    from custom_components.rak_ha import EXECUTION_RUNTIME
+    from custom_components.rak_ha.execution import LimitDenied, vehicle_scope
+    ledger = hass.data[EXECUTION_RUNTIME]
+    scope = vehicle_scope("ci-ledger-only")
+    now = datetime.now(timezone.utc)
+    # Choose a fixed earlier day, away from midnight in every normal timezone.
+    base = now.replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    operation = msg["operation"]
+    if operation == "reserve":
+        await ledger.async_reserve_auto_start(scope, now=base)
+        await ledger.async_reserve_auto_start(scope, now=base + timedelta(hours=1))
+        await ledger.async_record_blocked(scope, "start", "automatic", now=base + timedelta(hours=2))
+    elif operation == "verify":
+        try:
+            await ledger.async_reserve_auto_start(scope, now=base + timedelta(hours=3))
+        except LimitDenied:
+            pass
+        else:
+            connection.send_error(msg["id"], "failure", "Persisted limit lost")
+            return
+        rows = ledger.journal(scope)
+        if [row["status"] for row in rows] != ["unknown", "unknown", "blocked"]:
+            connection.send_error(msg["id"], "failure", "Persisted journal lost")
+            return
+    else:
+        connection.send_error(msg["id"], "failure", "Unsupported lab operation")
+        return
+    connection.send_result(msg["id"], {"ok": True})
