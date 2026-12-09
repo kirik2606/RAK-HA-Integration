@@ -2,7 +2,8 @@
 
 No HA HTTP view is registered by this module. The only operations available
 are pairing, key authentication, scoped capabilities and connection close.
-No vehicle state, HA token, entity identifier, command or mutation API.
+Optional allowlisted vehicle display data; no HA token, entity identifier,
+command or mutation API.
 """
 import base64
 import binascii
@@ -14,6 +15,7 @@ from .pairing import PairingError, b64
 from .security_store import SecurityStorageError, canonical_uuid
 from .sessions import ConnectionSession, SessionError
 from .transport import TransportError
+from .telemetry import TelemetryUnavailable
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -25,6 +27,8 @@ _OPERATIONS = {
     "auth.challenge": {"client_id"},
     "auth.prove": {"signature"},
     "capabilities": set(),
+    "vehicle.state": set(),
+    "vehicle.location": set(),
     "session.close": set(),
 }
 
@@ -81,8 +85,9 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid):
+    def __init__(self, pairing, store, binding_valid, telemetry=None):
         self.pairing = pairing
+        self.telemetry = telemetry
         self.store = store
         self.session = ConnectionSession(store, binding_valid)
         self.channel = secrets.token_bytes(32)
@@ -135,6 +140,17 @@ class Protocol:
                 result = {"authenticated": True, "expires_in": 900}
             elif op == "capabilities":
                 result = self.session.capabilities()
+                result["vehicle_data_available"] = (
+                    self.telemetry is not None and self.session.permits("vehicle.read"))
+                result["location_available"] = (
+                    self.telemetry is not None and self.session.permits("vehicle.location"))
+            elif op in ("vehicle.state", "vehicle.location"):
+                permission = "vehicle.read" if op == "vehicle.state" else "vehicle.location"
+                entry_id = self.session.authorized_entry(permission)
+                if self.telemetry is None:
+                    raise TelemetryUnavailable
+                result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location")
+                self.session.authorized_entry(permission)
             elif op == "session.close":
                 self.close()
                 result = {"closed": True}
@@ -142,15 +158,17 @@ class Protocol:
                 raise ProtocolError("Unsupported operation")
         except (PairingError, SessionError, ValueError, TypeError):
             return {"id": rid, "ok": False, "error": "forbidden"}
+        except TelemetryUnavailable:
+            return {"id": rid, "ok": False, "error": "unavailable"}
         except SecurityStorageError:
             self.close()
             return {"id": rid, "ok": False, "error": "unavailable"}
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid)
+    protocol = Protocol(pairing, store, binding_valid, telemetry)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

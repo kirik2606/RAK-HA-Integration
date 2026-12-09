@@ -1,5 +1,5 @@
 """Synthetic registry source for disposable HA only; never install on real HA."""
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.components import websocket_api
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -8,11 +8,34 @@ import secrets
 async def async_setup_entry(hass, entry):
     registry = dr.async_get(hass)
     for value in ("synthetic-a", "synthetic-b"):
-        registry.async_get_or_create(
+        device = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={("prizrak", value)},
             name=value,
         )
+        entities = er.async_get(hass)
+        readings = (
+            ("sensor", "speed", "0" if value == "synthetic-a" else "42", "km/h"),
+            ("sensor", "rpm", "0" if value == "synthetic-a" else "1200", "RPM"),
+            ("sensor", "battery_voltage", "12.5", "V"),
+            ("sensor", "temperature", "68", "°F"),
+            ("sensor", "fuel_level", "nan", "L"),
+            ("sensor", "odometer", "99", "unexpected"),
+            ("sensor", "latitude", "52" if value == "synthetic-a" else "48", "°"),
+            ("sensor", "longitude", "4", "°"),
+            ("binary_sensor", "ignition", "off", None),
+            ("binary_sensor", "guard", "unknown", None),
+        )
+        for domain, suffix, state, unit in readings:
+            entity = entities.async_get_or_create(
+                domain, "prizrak", f"prizrak_{value}_{suffix}",
+                config_entry=entry, device_id=device.id,
+                suggested_object_id=f"{value.replace('-', '_')}_{suffix}",
+            )
+            attrs = {"synthetic_private_attribute": "never-export"}
+            if unit is not None:
+                attrs["unit_of_measurement"] = unit
+            hass.states.async_set(entity.entity_id, state, attrs)
     websocket_api.async_register_command(hass, lab_prove)
     # This route exists only in the synthetic CI source component.
     from custom_components.rak_ha.gateway import GatewayView

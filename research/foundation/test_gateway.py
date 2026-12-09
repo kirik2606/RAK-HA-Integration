@@ -106,7 +106,7 @@ def test_admission():
     print("PASS: native HA view rejects browser/query/auth headers and limits peers", flush=True)
 
 
-def test_route(admin, entry, menu, submit, options, ws_call):
+def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -127,6 +127,7 @@ def test_route(admin, entry, menu, submit, options, ws_call):
         return c.call("auth.prove", signature=sign(["RAK-HA-auth-lab-v1",
             challenge["server_id"], client, challenge["connection_id"], challenge["nonce"]]))
     with channel(certificate, qr) as c:
+        assert not c.call("vehicle.state")["ok"]
         begin = c.call("pair.begin", invitation_id=qr["invitation_id"],
                        invitation=qr["invitation"], public_key=b64(public))["result"]
         signature = sign(["RAK-HA-pairing-lab-v1", qr["server_id"], qr["invitation_id"],
@@ -139,12 +140,38 @@ def test_route(admin, entry, menu, submit, options, ws_call):
     with channel(certificate, qr) as c:
         assert login(c, client)["ok"]
         assert c.call("capabilities")["result"]["permissions"] == ["vehicle.read"]
+        state = c.call("vehicle.state")["result"]
+        fields = state["fields"]
+        assert fields["speed"]["value"] == (0 if selected_label == "synthetic-a" else 42)
+        assert fields["speed"]["quality"] == "unverified"
+        assert fields["speed"]["vehicle_measured_at"] is None
+        assert fields["ignition"]["value"] is False
+        assert fields["ignition"]["quality"] == "unverified"
+        assert fields["temperature"]["value"] == 20
+        assert fields["fuel_level"]["quality"] == "invalid"
+        assert fields["odometer"]["quality"] == "invalid"
+        assert fields["guard"]["quality"] == "unknown"
+        assert fields["hood"]["quality"] == "unavailable"
+        assert "latitude" not in fields and "longitude" not in fields
+        assert "never-export" not in json.dumps(state)
+        assert not state["safety_evidence_available"]
+        assert not c.call("vehicle.location")["ok"]
+        phones = menu(admin, entry, "phones")
+        phone = submit(admin, phones, {"client": client}, options)
+        changed = submit(admin, phone, {"permissions": ["vehicle.location"],
+                                         "revoke": False, "confirm": True}, options)
+        assert changed["reason"] == "phone_saved"
+        assert not c.call("vehicle.state")["ok"]
+        location = c.call("vehicle.location")["result"]["fields"]
+        assert location["latitude"]["value"] == (52 if selected_label == "synthetic-a" else 48)
+        assert location["longitude"]["value"] == 4
+        assert "speed" not in location and "battery_voltage" not in location
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         revoked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, options)
         assert revoked["reason"] == "phone_saved"
         try:
-            assert not c.call("capabilities")["ok"]
+            assert not c.call("vehicle.location")["ok"]
         except (ConnectionClosed, EOFError, ssl.SSLError):
             pass  # The server may close a connection during a permissions write.
     with channel(certificate, qr) as c:

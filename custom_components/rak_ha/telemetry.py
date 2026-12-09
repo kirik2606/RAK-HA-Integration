@@ -1,0 +1,137 @@
+"""Read-only, allowlisted HA telemetry. Never establishes command safety."""
+from dataclasses import dataclass
+from math import isfinite
+
+from homeassistant.helpers import entity_registry as er
+
+from . import active_binding
+from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID, SOURCE_DOMAIN
+
+
+class TelemetryUnavailable(Exception):
+    """The bound vehicle is unavailable."""
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    domain: str
+    suffix: str
+    unit: str | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+
+
+# Fixed compatibility mapping. No user-supplied entity names or attributes.
+NUMERIC = {
+    "speed": Field("sensor", "speed", "km/h", 0),
+    "rpm": Field("sensor", "rpm", "RPM", 0),
+    "battery_voltage": Field("sensor", "battery_voltage", "V", 0),
+    "fuel_level": Field("sensor", "fuel_level", "L", 0),
+    "temperature": Field("sensor", "temperature", "°C"),
+    "outside_temperature": Field("sensor", "outside_temperature", "°C"),
+    "engine_temperature": Field("sensor", "engine_temperature", "°C"),
+    "odometer": Field("sensor", "odometer", "km", 0),
+    "gsm_level": Field("sensor", "gsm_level", "%", 0, 100),
+}
+BINARY = {key: Field("binary_sensor", key) for key in (
+    "ignition", "connection", "guard", "alarm", "driver_door",
+    "front_pass_door", "rear_left_door", "rear_right_door", "trunk",
+    "hood", "central_lock", "parking_brake",
+)}
+LOCATION = {
+    "latitude": Field("sensor", "latitude", "°", -90, 90),
+    "longitude": Field("sensor", "longitude", "°", -180, 180),
+    "gps": Field("binary_sensor", "gps"),
+    "gnss_speed": Field("sensor", "gnss_speed", "km/h", 0),
+    "altitude": Field("sensor", "altitude", "m"),
+    "satellites": Field("sensor", "satellites", None, 0),
+    "azimuth": Field("sensor", "azimuth", "°", 0, 360),
+}
+FIELDS = {**NUMERIC, **BINARY}
+ALL_FIELDS = {**FIELDS, **LOCATION}
+
+
+def resolve_entity(hass, binding, field):
+    registry = er.async_get(hass)
+    unique_id = f"{SOURCE_DOMAIN}_{binding[CONF_SOURCE_ID]}_{field.suffix}"
+    entity_id = registry.async_get_entity_id(field.domain, SOURCE_DOMAIN, unique_id)
+    if entity_id is None:
+        return None
+    item = registry.async_get(entity_id)
+    if (item is None or item.disabled_by is not None
+            or item.platform != SOURCE_DOMAIN or item.unique_id != unique_id
+            or item.device_id != binding[CONF_DEVICE_ID]
+            or item.config_entry_id != binding[CONF_SOURCE_ENTRY]
+            or item.domain != field.domain):
+        return None
+    return entity_id
+
+
+def normalized_number(raw, actual_unit, field):
+    if not isinstance(raw, str) or len(raw) > 64:
+        raise ValueError
+    number = float(raw)
+    if actual_unit != field.unit:
+        if (actual_unit, field.unit) == ("°F", "°C"):
+            number = (number - 32) * 5 / 9
+        elif (actual_unit, field.unit) in (("mph", "km/h"), ("mi", "km")):
+            number *= 1.609344
+        elif (actual_unit, field.unit) == ("ft", "m"):
+            number *= 0.3048
+        else:
+            raise ValueError
+    if (not isfinite(number)
+            or (field.minimum is not None and number < field.minimum)
+            or (field.maximum is not None and number > field.maximum)):
+        raise ValueError
+    return number
+
+
+def project(state, field):
+    """Display data is not trustworthy vehicle safety evidence."""
+    result = {"value": None, "unit": field.unit, "quality": "unavailable",
+              "ha_observed_at": None, "vehicle_measured_at": None}
+    if state is None:
+        return result
+    result["ha_observed_at"] = state.last_updated.isoformat()
+    raw = state.state
+    if raw == "unavailable":
+        return result
+    if raw == "unknown":
+        result["quality"] = "unknown"
+        return result
+    try:
+        if field.domain == "binary_sensor":
+            if raw not in ("on", "off"):
+                raise ValueError
+            value = raw == "on"
+        else:
+            value = normalized_number(raw, state.attributes.get("unit_of_measurement"), field)
+    except (ValueError, TypeError, OverflowError):
+        result["quality"] = "invalid"
+        return result
+    result["value"] = value
+    # The source may merge stale fields or map absent binary values to off.
+    result["quality"] = "unverified"
+    return result
+
+
+class Telemetry:
+    def __init__(self, hass):
+        self.hass = hass
+
+    def snapshot(self, entry_id, *, location=False):
+        if not active_binding(self.hass, entry_id):
+            raise TelemetryUnavailable
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        fields = LOCATION if location else FIELDS
+        result = {}
+        for key, field in fields.items():
+            entity_id = resolve_entity(self.hass, entry.data, field)
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field)
+        if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
+            for key in ("latitude", "longitude"):
+                result[key]["value"] = None
+                if result[key]["quality"] == "unverified":
+                    result[key]["quality"] = "unavailable"
+        return {"fields": result, "safety_evidence_available": False}

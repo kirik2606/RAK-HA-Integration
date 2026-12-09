@@ -18,6 +18,7 @@ from .const import DOMAIN
 from .protocol import ProtocolError, serve_encrypted
 from .security_store import SecurityStorageError
 from .transport import TransportError, Tunnel, WS_MAX_MSG_SIZE
+from .telemetry import Telemetry
 
 LOCAL_NETWORKS = tuple(ip_network(value) for value in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
@@ -135,6 +136,7 @@ class GatewayView(HomeAssistantView):
                         Tunnel(ws, context), pairing, store,
                         lambda entry: self.live(store, pairing) and active_binding(self.hass, entry),
                         live=lambda: self.live(store, pairing),
+                        telemetry=Telemetry(self.hass),
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):

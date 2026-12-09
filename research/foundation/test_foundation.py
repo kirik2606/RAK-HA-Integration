@@ -221,7 +221,7 @@ def main():
     }
     test_security_store(admin, entry)
     test_native_pairing_ui(admin, ordinary, entry)
-    test_route(admin, entry, menu, submit, OPTIONS, ws_call)
+    test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
     expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
