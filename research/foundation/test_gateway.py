@@ -170,16 +170,43 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not state["safety_evidence_available"]
         assert not c.call("vehicle.location")["ok"]
         assert not c.call("vehicle.history", **query)["ok"]
+        assert not c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history"],
+        changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.events"],
+                                         "revoke": False, "confirm": True}, options)
+        assert changed["reason"] == "phone_saved"
+        initial = c.call("vehicle.subscribe", scope="state")["result"]
+        assert initial["kind"] == "snapshot" and initial["sequence"] == 0
+        assert initial["fields"]["speed"]["value"] == expected_speed
+        other = "sensor.synthetic_b_speed" if selected_label == "synthetic-a" else "sensor.synthetic_a_speed"
+        expect("POST", "/api/states/" + other, (200, 201), token=admin,
+               body={"state": "77", "attributes": {"unit_of_measurement": "km/h"}})
+        idle = c.call("vehicle.events")["result"]
+        assert idle == {"sequence": 0, "kind": "idle", "scope": "state"}
+        expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
+               body={"state": str(expected_speed + 2), "attributes": {"unit_of_measurement": "km/h"}})
+        delta = c.call("vehicle.events")["result"]
+        assert delta["sequence"] == 1 and delta["kind"] == "delta"
+        assert delta["fields"]["speed"]["value"] == expected_speed + 2
+        assert "latitude" not in delta["fields"] and "longitude" not in delta["fields"]
+        assert c.call("vehicle.unsubscribe")["ok"]
+        assert not c.call("vehicle.events")["ok"]
+        assert not c.call("vehicle.subscribe", scope="location")["ok"]
+        assert c.call("vehicle.subscribe", scope="state")["ok"]
+        phones = menu(admin, entry, "phones")
+        phone = submit(admin, phones, {"client": client}, options)
+        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
+        assert not c.call("vehicle.events")["ok"]  # existing state subscription lost its read grant
         location = c.call("vehicle.location")["result"]["fields"]
         assert location["latitude"]["value"] == (52 if selected_label == "synthetic-a" else 48)
         assert location["longitude"]["value"] == 4
         assert "speed" not in location and "battery_voltage" not in location
+        initial = c.call("vehicle.subscribe", scope="location")["result"]
+        assert "latitude" in initial["fields"] and "speed" not in initial["fields"]
         history = c.call("vehicle.history", **query)
         assert history["ok"], "Native Recorder unavailable"
         points = history["result"]["points"]
@@ -194,7 +221,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         revoked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, options)
         assert revoked["reason"] == "phone_saved"
         try:
-            assert not c.call("vehicle.location")["ok"]
+            assert not c.call("vehicle.events")["ok"]
         except (ConnectionClosed, EOFError, ssl.SSLError):
             pass  # The server may close a connection during a permissions write.
     with channel(certificate, qr) as c:

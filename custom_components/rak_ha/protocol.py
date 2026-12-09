@@ -16,6 +16,7 @@ from .security_store import SecurityStorageError, canonical_uuid
 from .sessions import ConnectionSession, SessionError
 from .transport import TransportError
 from .telemetry import TelemetryUnavailable, LOCATION
+from .events import Subscription
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -30,6 +31,9 @@ _OPERATIONS = {
     "vehicle.state": set(),
     "vehicle.location": set(),
     "vehicle.history": {"field", "start", "end"},
+    "vehicle.subscribe": {"scope"},
+    "vehicle.events": set(),
+    "vehicle.unsubscribe": set(),
     "session.close": set(),
 }
 
@@ -97,8 +101,15 @@ class Protocol:
         self.attempts = 0
         self.closed = False
         self.invitation_id = None
+        self.subscription = None
+
+    def _unsubscribe(self):
+        if self.subscription is not None:
+            self.subscription.close()
+            self.subscription = None
 
     def close(self):
+        self._unsubscribe()
         self.session.close()
         self.closed = True
 
@@ -135,15 +146,20 @@ class Protocol:
                 candidate = await self.pairing.verified_client_id(key, self.channel)
                 result = {"code": code, "client_id": candidate, "approval_required": True}
             elif op == "auth.challenge":
+                self._unsubscribe()
                 self._count_attempt()
                 result = self.session.challenge(request["client_id"])
             elif op == "auth.prove":
+                self._unsubscribe()
                 self.session.authenticate(decode_b64(request["signature"], 80))
                 result = {"authenticated": True, "expires_in": 900}
             elif op == "capabilities":
                 result = self.session.capabilities()
                 result["vehicle_data_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.read"))
+                result["events_available"] = (
+                    self.telemetry is not None and self.session.permits("vehicle.events")
+                    and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
                 result["history_available"] = (
                     self.history is not None and self.history.available()
                     and self.session.permits("vehicle.history"))
@@ -167,6 +183,20 @@ class Protocol:
                 self.session.authorized_entry("vehicle.history")
                 if key in LOCATION:
                     self.session.authorized_entry("vehicle.location")
+            elif op == "vehicle.subscribe":
+                self._unsubscribe()
+                if self.telemetry is None:
+                    raise TelemetryUnavailable
+                self.subscription = Subscription(
+                    self.telemetry.hass, self.telemetry, self.session, request["scope"])
+                result = self.subscription.initial()
+            elif op == "vehicle.events":
+                if self.subscription is None:
+                    raise SessionError("Subscription required")
+                result = await self.subscription.next()
+            elif op == "vehicle.unsubscribe":
+                self._unsubscribe()
+                result = {"closed": True}
             elif op == "session.close":
                 self.close()
                 result = {"closed": True}
