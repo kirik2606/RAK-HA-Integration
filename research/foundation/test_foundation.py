@@ -85,6 +85,33 @@ def test_security_store(admin, entry):
     print("PASS: private security store, empty permissions, identity preserved on reload and restart", flush=True)
 
 
+def test_interrupted_store(admin, entry):
+    # Only the disposable container: simulate interruption after a marker.
+    container_python(
+        "from pathlib import Path; "
+        "p=Path('/config/.storage/rak_ha.execution.pending'); "
+        "p.write_bytes(b'synthetic interrupted write'); p.chmod(0o600)"
+    )
+    status, _ = request("POST", ENTRIES + "/" + entry + "/reload", token=admin)
+    assert status in (200, 400, 500, 503)
+    for _ in range(30):
+        entries = expect("GET", ENTRIES + "?domain=rak_ha", 200, token=admin)
+        if any(e["entry_id"] == entry and e.get("state") in ("setup_error", "setup_retry") for e in entries):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Interrupted execution store did not block setup")
+    assert container_python(
+        "from pathlib import Path; "
+        "print(Path('/config/.storage/rak_ha.execution.pending').exists())"
+    ) == "True"
+    # Synthetic recovery by the test operator only, not the integration.
+    container_python("from pathlib import Path; Path('/config/.storage/rak_ha.execution.pending').unlink()")
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    print("PASS: incomplete store transaction blocks reload until explicit test recovery", flush=True)
+
+
 def test_corrupt_store(admin, entry):
     # Modify only the isolated test container, preserving the original in memory.
     container_python(
@@ -331,6 +358,7 @@ def main():
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False
     assert loaded(admin, "rak_ha")[0]["entry_id"] == entry
+    test_interrupted_store(admin, entry)
     test_corrupt_store(admin, entry)
     expect("DELETE", ENTRIES + "/" + entry, 200, token=admin)
     print("PASS: native config and options flow, authorization, duplicate denial, reload, limited endpoint, redacted diagnostic, missing source and removal", flush=True)

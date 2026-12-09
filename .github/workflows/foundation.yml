@@ -45,6 +45,10 @@ jobs:
           cp -R custom_components/rak_ha "$config_dir/custom_components/"
           cp -R research/foundation/fixture "$config_dir/custom_components/prizrak"
           docker run -d --name rak-ha-foundation-lab --network host -v "$config_dir:/config" ghcr.io/home-assistant/home-assistant:2026.12.0
+      - name: Test crash-safe private store markers
+        run: |
+          docker cp research/foundation/test_durability.py rak-ha-foundation-lab:/config/test_durability.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_durability.py
       - name: Test internal pairing state machine
         run: |
           docker cp research/foundation/test_pairing.py rak-ha-foundation-lab:/config/test_pairing.py

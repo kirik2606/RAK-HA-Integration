@@ -4,9 +4,7 @@ Internal registration and revocation only; no external endpoints.
 """
 from asyncio import Lock
 from copy import deepcopy
-import json
 from pathlib import Path
-import stat
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
@@ -15,6 +13,7 @@ from homeassistant.core import CoreState
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .durability import read_private, strict_json, inspect_store, ensure_anchor, save_checked
 
 KEY = "rak_ha.security"
 VERSION = 1
@@ -75,19 +74,15 @@ def read_envelope(path):
     """Read only: do not let an invalid file become a new identity."""
     path = Path(path)
     try:
-        with path.open("rb") as stream:
-            mode = stat.S_IMODE(path.stat().st_mode)
-            if mode & 0o077:
-                raise SecurityStorageError("Security file is not private")
-            raw = stream.read(1024 * 1024 + 1)
+        raw = read_private(path, 1024 * 1024)
     except FileNotFoundError:
         if path.is_symlink() or any(path.parent.glob(path.name + ".corrupt.*")):
-            raise SecurityStorageError("Security file requires recovery") from None
+            raise SecurityStorageError("Private store requires recovery") from None
         return None
-    if len(raw) > 1024 * 1024:
-        raise SecurityStorageError("Security state exceeds size limit")
+    except (OSError, ValueError):
+        raise SecurityStorageError("Private store requires recovery") from None
     try:
-        envelope = json.loads(raw)
+        envelope = strict_json(raw)
         if (envelope["key"] != KEY or type(envelope["version"]) is not int
                 or envelope["version"] != VERSION
                 or type(envelope.get("minor_version", 1)) is not int
@@ -123,7 +118,7 @@ class SecurityStore:
         async with self.lock:
             self._data = None
             try:
-                disk = await self.hass.async_add_executor_job(read_envelope, self.store.path)
+                disk = await self.hass.async_add_executor_job(inspect_store, self.store.path, read_envelope)
                 markers = [
                     entry.data[MARKER] for entry in self.hass.config_entries.async_entries(DOMAIN)
                     if MARKER in entry.data
@@ -136,6 +131,7 @@ class SecurityStore:
                     disk = data
                 if any(marker != disk["server_id"] for marker in markers):
                     raise SecurityStorageError("Server identity mismatch")
+                await self.hass.async_add_executor_job(ensure_anchor, self.store.path, disk["server_id"])
                 self._data = deepcopy(disk)
                 return disk["server_id"]
             except SecurityStorageError:
@@ -147,11 +143,10 @@ class SecurityStore:
         if self.hass.state is CoreState.stopping:
             raise SecurityStorageError("Home Assistant is stopping")
         validate(data)
-        await self.store.async_save(deepcopy(data))
-        # HA Store can swallow a write error. Compare the actual on-disk envelope.
-        disk = await self.hass.async_add_executor_job(read_envelope, self.store.path)
-        if disk != data:
-            raise SecurityStorageError("Security state was not saved")
+        try:
+            await save_checked(self.hass, self.store, data, read_envelope)
+        except Exception:
+            raise SecurityStorageError("Private store write requires recovery") from None
 
     @property
     def ready(self):

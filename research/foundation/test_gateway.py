@@ -142,7 +142,9 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     assert result.returncode == 0, result.stderr
     assert "QR SPKI handshake and HA framed probe OK" in result.stdout
     print("PASS: JVM QR-only SPKI handshake against actual HA route", flush=True)
-    certificate = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]["certificate"]
+    certificates = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]
+    certificate = certificates["certificate"]
+    production_certificate = certificates["production_certificate"]
     private = ec.generate_private_key(ec.SECP256R1())
     public = private.public_key().public_bytes(serialization.Encoding.DER,
                                                serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -153,7 +155,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         challenge = c.call("auth.challenge", client_id=client)["result"]
         return c.call("auth.prove", signature=sign(["RAK-HA-auth-lab-v1",
             challenge["server_id"], client, challenge["connection_id"], challenge["nonce"]]))
-    with channel(certificate, qr, PRODUCTION_URL) as c:
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert c.call("server.info")["result"] == {"api_version": 1, "server_id": qr["server_id"]}
         assert not c.call("vehicle.state")["ok"]
         begin = c.call("pair.begin", invitation_id=qr["invitation_id"],
@@ -165,7 +167,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not login(c, client)["ok"]
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
-    with channel(certificate, qr, PRODUCTION_URL) as c:
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
         assert c.call("vehicle.state")["result"]["fields"]["speed"]["value"] == expected_speed
         assert not c.call("scenario.list")["ok"]
@@ -310,6 +312,6 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
             assert not c.call("vehicle.events")["ok"]
         except (ConnectionClosed, EOFError, ssl.SSLError):
             pass  # The server may close a connection during a permissions write.
-    with channel(certificate, qr, PRODUCTION_URL) as c:
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert not login(c, client)["ok"]
     print("PASS: actual HA route, QR proof, administrator approval, reconnect and revocation", flush=True)

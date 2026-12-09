@@ -18,6 +18,7 @@ from homeassistant.core import CoreState
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .durability import read_private, strict_json, inspect_store, ensure_anchor, save_checked
 from .security_store import canonical_uuid
 
 KEY = "rak_ha.execution"
@@ -106,20 +107,17 @@ def validate(data):
 def read_disk(path):
     path = Path(path)
     try:
-        if path.is_symlink():
-            raise ExecutionError("Unsafe ledger path")
-        with path.open("rb") as stream:
-            if stat.S_IMODE(path.stat().st_mode) & 0o077:
-                raise ExecutionError("Ledger is not private")
-            raw = stream.read(MAX_BYTES + 1)
+        raw = read_private(path, MAX_BYTES)
     except FileNotFoundError:
-        if any(path.parent.glob(path.name + ".corrupt.*")):
-            raise ExecutionError("Ledger requires recovery") from None
+        if path.is_symlink() or any(path.parent.glob(path.name + ".corrupt.*")):
+            raise ExecutionError("Private store requires recovery") from None
         return None
+    except (OSError, ValueError):
+        raise ExecutionError("Private store requires recovery") from None
     try:
         if len(raw) > MAX_BYTES:
             raise ValueError
-        envelope = json.loads(raw)
+        envelope = strict_json(raw)
         if (envelope["key"] != KEY or type(envelope["version"]) is not int
                 or envelope["version"] != VERSION
                 or envelope.get("minor_version", 1) != 1):
@@ -210,7 +208,7 @@ class ExecutionLedger:
         async with self.lock:
             self._data = None
             try:
-                data = await self.hass.async_add_executor_job(read_disk, self.store.path)
+                data = await self.hass.async_add_executor_job(inspect_store, self.store.path, read_disk)
                 markers = [entry.data[MARKER]
                            for entry in self.hass.config_entries.async_entries(DOMAIN)
                            if MARKER in entry.data]
@@ -221,6 +219,7 @@ class ExecutionLedger:
                     await self._save(data)
                 if data["server_id"] != server_id or any(m != server_id for m in markers):
                     raise ExecutionError("Ledger identity mismatch")
+                await self.hass.async_add_executor_job(ensure_anchor, self.store.path, data["server_id"])
                 self._data = deepcopy(data)
             except ExecutionError:
                 raise
@@ -231,9 +230,10 @@ class ExecutionLedger:
         if self.hass.state is CoreState.stopping:
             raise ExecutionError("Home Assistant is stopping")
         validate(data)
-        await self.store.async_save(deepcopy(data))
-        if await self.hass.async_add_executor_job(read_disk, self.store.path) != data:
-            raise ExecutionError("Ledger write not verified")
+        try:
+            await save_checked(self.hass, self.store, data, read_disk)
+        except Exception:
+            raise ExecutionError("Private store write requires recovery") from None
 
     async def _commit(self, data):
         self._data = None

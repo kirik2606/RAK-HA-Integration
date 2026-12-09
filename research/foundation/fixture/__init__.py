@@ -97,10 +97,13 @@ async def lab_prove(hass, connection, msg):
 @websocket_api.async_response
 async def lab_certificate(hass, connection, msg):
     """Public test certificate for a Python client; never a production API."""
-    from custom_components.rak_ha import SECURITY_RUNTIME
+    from custom_components.rak_ha import SECURITY_RUNTIME, GATEWAY_RUNTIME
+    store = hass.data[SECURITY_RUNTIME]
     gateway = hass.data["rak_ha_foundation_lab.gateway"]
-    _context, pem = await gateway.tls_context(hass.data[SECURITY_RUNTIME])
-    connection.send_result(msg["id"], {"certificate": pem.decode("ascii")})
+    _context, pem = await gateway.tls_context(store)
+    _context, production = await hass.data[GATEWAY_RUNTIME].tls_context(store)
+    connection.send_result(msg["id"], {"certificate": pem.decode("ascii"),
+                                       "production_certificate": production.decode("ascii")})
 
 @websocket_api.websocket_command({"type": "rak_ha_foundation_lab/ledger", "operation": str})
 @websocket_api.require_admin
