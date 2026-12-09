@@ -1,7 +1,7 @@
 """Native HA transport restricted to the existing local HTTP/HTTPS listener.
 
-No persistent token, custom YAML writer, arbitrary URL, service or full HA
-lifecycle operation. Production uses a local-only system administrator account owned by this entry,
+No token material in the RAK HA store, custom YAML writer, arbitrary URL,
+service or full HA lifecycle operation. Production uses a local-only system administrator account owned by this entry,
 validated on every operation. Normal administrator sessions are laboratory only. The caller must enforce object
 ownership and the phone's independent permissions before each operation.
 """
@@ -103,7 +103,7 @@ def certificate_fingerprint(path):
 
 
 class LoopbackNativeTransport:
-    """Fixed native endpoints only; explicit live administrator grant."""
+    """Fixed native endpoints only; live server identity and phone permission."""
 
     def __init__(self, hass, grant, live):
         self.hass = hass

@@ -59,6 +59,7 @@ async def async_setup_entry(hass, entry):
         websocket_api.async_register_command(hass, lab_native_compile)
         websocket_api.async_register_command(hass, lab_ownership)
         websocket_api.async_register_command(hass, lab_native_grant)
+        websocket_api.async_register_command(hass, lab_management_migration)
         websocket_api.async_register_command(hass, lab_press_counts)
     return True
 
@@ -244,6 +245,39 @@ async def lab_native_grant(hass, connection, msg):
         return
     hass.data[NATIVE_GRANT] = grant
     connection.send_result(msg["id"], {"granted": True})
+
+
+@websocket_api.websocket_command({
+    "type": "rak_ha_foundation_lab/management_migration", "entry_id": str, "legacy": bool,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_management_migration(hass, connection, msg):
+    """Simulate 1.0.0 persisted delegation, only in the disposable fixture."""
+    from hashlib import sha256
+    import json
+    from homeassistant.auth.models import TOKEN_TYPE_SYSTEM
+    from custom_components.rak_ha import SECURITY_RUNTIME, active_binding
+    from custom_components.rak_ha.native_management import remove_management
+    from custom_components.rak_ha.native_transport import system_user_matches
+    entry_id = msg["entry_id"]
+    runtime = hass.data[SECURITY_RUNTIME]
+    if not active_binding(hass, entry_id):
+        connection.send_error(msg["id"], "denied", "Synthetic binding unavailable")
+        return
+    if msg["legacy"]:
+        await remove_management(hass, entry_id)
+        await runtime.async_set_native_grant(entry_id, connection.user.id, connection.refresh_token_id)
+    row = runtime.native_grant(entry_id)
+    refresh = hass.auth.async_get_refresh_token(row[2]) if row else None
+    clients_digest = sha256(json.dumps(runtime._data["clients"], sort_keys=True).encode()).hexdigest()
+    system = bool(refresh and refresh.token_type == TOKEN_TYPE_SYSTEM
+                  and system_user_matches(refresh.user, entry_id)
+                  and refresh.user.is_admin and refresh.user.is_active
+                  and refresh.expire_at is None)
+    count = sum(system_user_matches(user, entry_id) for user in await hass.auth.async_get_users())
+    connection.send_result(msg["id"], {"clients_digest": clients_digest,
+                                        "system": system, "accounts": count})
 
 
 def lab_scenario_adapter(hass):

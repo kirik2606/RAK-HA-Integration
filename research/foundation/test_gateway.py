@@ -336,8 +336,15 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
-    # A config entry reload invalidates connections, not an explicit
-    # administrator grant tied to a still-valid HA auth session.
+    # Simulate the prior 1.0.0 persisted normal admin delegation and migrate.
+    # A revoked phone and a restricted active phone already exist.
+    before = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                     entry_id=entry, legacy=False)["result"]
+    assert before["system"] and before["accounts"] == 1
+    old = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                  entry_id=entry, legacy=True)["result"]
+    assert not old["system"] and old["accounts"] == 0
+    assert old["clients_digest"] == before["clients_digest"]
     expect("POST", "/api/config/config_entries/entry/" + entry + "/reload", 200, token=admin)
     for _ in range(60):
         entries = expect("GET", "/api/config/config_entries/entry?domain=rak_ha", 200, token=admin)
@@ -346,6 +353,10 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         time.sleep(0.5)
     else:
         raise AssertionError("Entry did not reload")
+    migrated = ws_call(admin, type="rak_ha_foundation_lab/management_migration",
+                       entry_id=entry, legacy=False)["result"]
+    assert migrated == before, "Legacy migration changed phone permissions or duplicated system accounts"
+    print("PASS: persisted legacy admin delegation migration, unchanged restricted/revoked phones", flush=True)
     # HA recreates the inner self-signed certificate on runtime reload.
     # The long-term SPKI remains pinned to the original QR in channel().
     production_certificate = ws_call(
