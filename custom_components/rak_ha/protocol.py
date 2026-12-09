@@ -109,7 +109,7 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None, generation=None):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
@@ -117,7 +117,7 @@ class Protocol:
         self.scenarios = scenarios
         self.command_inspection = command_inspection
         self.store = store
-        self.session = ConnectionSession(store, binding_valid)
+        self.session = ConnectionSession(store, binding_valid, generation=generation)
         self.channel = secrets.token_bytes(32)
         self.last_id = 0
         self.attempts = 0
@@ -269,7 +269,7 @@ class Protocol:
 
 async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection, generation)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

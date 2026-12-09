@@ -93,6 +93,28 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SessionError):
             self.login(s)
 
+    async def test_entry_reload_never_resurrects_session(self):
+        token = object()
+        s = ConnectionSession(self.store, lambda entry: True, lambda: self.now,
+                              generation=lambda entry: token)
+        self.login(s)
+        self.assertTrue(s.permits("vehicle.read"))
+        # No request between unload and reload: check a fresh generation.
+        token = object()
+        self.assertFalse(s.permits("vehicle.read"))
+        with self.assertRaises(SessionError):
+            s.capabilities()
+        self.login(s)
+        self.assertTrue(s.permits("vehicle.read"))
+
+    async def test_binding_loss_requires_new_proof(self):
+        s = self.session()
+        self.login(s)
+        self.bound = False
+        self.assertFalse(s.permits("vehicle.read"))
+        self.bound = True
+        self.assertFalse(s.permits("vehicle.read"))
+
     async def test_unknown_client(self):
         s = self.session()
         c = s.challenge(str(uuid4()))

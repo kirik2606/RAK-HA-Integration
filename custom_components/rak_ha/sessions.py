@@ -46,20 +46,23 @@ class Challenge:
 class ConnectionSession:
     """One instance per encrypted connection, owned by a single coroutine."""
 
-    def __init__(self, store, binding_valid, clock=monotonic):
+    def __init__(self, store, binding_valid, clock=monotonic, *, generation=None):
         self.store = store
         self.binding_valid = binding_valid
+        self.generation = generation or (lambda entry: True if binding_valid(entry) else None)
         self.clock = clock
         self.connection_id = secrets.token_urlsafe(32)
         self._challenge = None
         self._client = None
         self._entry = None
+        self._generation = None
         self._deadline = 0
         self._closed = False
 
     def _reset(self):
         self._challenge = None
         self._client = self._entry = None
+        self._generation = None
         self._deadline = 0
 
     def close(self):
@@ -101,12 +104,26 @@ class ConnectionSession:
                        self.connection_id, attempt.nonce), ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError):
             raise SessionError("Authentication refused") from None
+        generation = self.generation(entry)
+        if generation is None:
+            raise SessionError("Authentication refused")
+        self._generation = generation
         self._client, self._entry = attempt.client_id, entry
         self._deadline = self.clock() + SESSION_TTL
 
+    def _active(self):
+        if self._closed or self._client is None:
+            return False
+        if (self.clock() >= self._deadline
+                or not self.store.ready or not self.binding_valid(self._entry)
+                or self.generation(self._entry) is not self._generation
+                or self.store.client_identity(self._client) is None):
+            self._reset()
+            return False
+        return True
+
     def permits(self, permission):
-        if (self._closed or self._client is None or self.clock() >= self._deadline
-                or not self.store.ready or not self.binding_valid(self._entry)):
+        if not self._active():
             return False
         return self.store.permits(self._client, self._entry, permission)
 
@@ -119,9 +136,7 @@ class ConnectionSession:
         """Report current scoped permissions, without returning HA identifiers."""
         from .security_store import PERMISSIONS
 
-        if (self._closed or self._client is None or self.clock() >= self._deadline
-                or not self.store.ready or not self.binding_valid(self._entry)
-                or self.store.client_identity(self._client) is None):
+        if not self._active():
             raise SessionError("Authentication required")
         return {"permissions": sorted(p for p in PERMISSIONS if self.permits(p)),
                 "vehicle_data_available": False, "commands_available": False,

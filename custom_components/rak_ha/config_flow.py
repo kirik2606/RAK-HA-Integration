@@ -116,6 +116,9 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             errors = address_errors(user_input)
             if not errors:
+                pairing = self._pairing()
+                if pairing is not None:
+                    await pairing.cancel_entry(self.config_entry.entry_id)
                 return self.async_create_entry(
                     title="",
                     data={

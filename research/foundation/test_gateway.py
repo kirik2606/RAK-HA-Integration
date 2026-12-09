@@ -4,6 +4,8 @@ import hashlib
 import json
 import ssl
 import struct
+import subprocess
+from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import time
@@ -131,6 +133,14 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     assert pair["type"] == "form", pair.get("reason")
     form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, options)
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
+    # JVM client gets only the public key from the QR, never the additional
+    # certificate used by the Python fixture. No invitation secret is sent.
+    result = subprocess.run(["java", str(Path(__file__).resolve().parents[1] / "lab" / "TlsLabClient.java"),
+                             URL, qr["server_public_key"], "probe"],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "QR SPKI handshake and HA framed probe OK" in result.stdout
+    print("PASS: JVM QR-only SPKI handshake against actual HA route", flush=True)
     certificate = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]["certificate"]
     private = ec.generate_private_key(ec.SECP256R1())
     public = private.public_key().public_bytes(serialization.Encoding.DER,

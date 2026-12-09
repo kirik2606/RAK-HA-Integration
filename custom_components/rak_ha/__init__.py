@@ -25,6 +25,12 @@ def active_binding(hass, entry_id):
                 and binding_available(hass, entry.data))
 
 
+def binding_generation(hass, entry_id):
+    if not active_binding(hass, entry_id):
+        return None
+    return hass.data[DOMAIN][entry_id]
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime = hass.data.get(SECURITY_RUNTIME)
     if runtime is None:
@@ -59,7 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .guarded_action import SERVICE, register_guarded_action
     if not hass.services.has_service(DOMAIN, SERVICE):
         register_guarded_action(hass)
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = True
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = object()
     return True
 
 

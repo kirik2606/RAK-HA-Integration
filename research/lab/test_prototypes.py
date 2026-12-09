@@ -1,4 +1,5 @@
 """Isolated lab only: no HA, vehicle, credentials or production endpoints."""
+import base64
 import ssl
 import shutil
 import subprocess
@@ -146,6 +147,54 @@ class TransportTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(5)
         self.assertEqual(results, [("TLSv1.3", b"ping")])
+
+    @unittest.skipUnless(shutil.which("java"), "JVM not installed")
+    def test_qr_spki_pin_reissue_and_wrong_key(self):
+        # Reissue the certificate with the original key, then attempt a
+        # second handshake with a different QR pin. No certificate delivered
+        # to Java; it receives only the SPKI bytes as in the actual QR.
+        public = subprocess.check_output(["openssl", "pkey", "-in", str(self.key), "-pubout", "-outform", "DER"])
+        pin = base64.urlsafe_b64encode(public).decode().rstrip("=")
+        renewed = Path(self.tmp.name) / "renewed.pem"
+        subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(self.key),
+                        "-days", "1", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost",
+                        "-addext", "basicConstraints=critical,CA:FALSE", "-out", str(renewed)],
+                       check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context.load_cert_chain(renewed, self.key)
+        wrong = Path(self.tmp.name) / "wrong.key"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                        "ec_paramgen_curve:prime256v1", "-out", str(wrong)],
+                       check=True, capture_output=True)
+        wrong_public = subprocess.check_output(["openssl", "pkey", "-in", str(wrong), "-pubout", "-outform", "DER"])
+        wrong_pin = base64.urlsafe_b64encode(wrong_public).decode().rstrip("=")
+        received = []
+
+        def handler(ws):
+            try:
+                tunnel = Tunnel(ws, context, server=True)
+                tunnel.perform(tunnel.tls.do_handshake)
+                received.append(tunnel.read_exact(4))
+                tunnel.perform(lambda: tunnel.tls.write(b"pong"))
+            except Exception:
+                pass
+
+        with serve(handler, "127.0.0.1", 0, compression=None) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}"
+                command = ["java", str(Path(__file__).with_name("TlsLabClient.java")), url]
+                good = subprocess.run(command + [pin, "pin"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(good.returncode, 0, good.stderr)
+                bad = subprocess.run(command + [wrong_pin, "pin"], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertEqual(received, [b"ping"])
+            finally:
+                server.shutdown()
+                thread.join(5)
 
     def test_untrusted_certificate(self):
         def client(ws):

@@ -13,7 +13,7 @@ from aiohttp import web
 from hass_nabucasa import remote
 from homeassistant.helpers.http import HomeAssistantView
 
-from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
+from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding, binding_generation
 from .const import DOMAIN
 from .protocol import ProtocolError, serve_encrypted
 from .security_store import SecurityStorageError
@@ -131,6 +131,7 @@ class GatewayView(HomeAssistantView):
                         journal=Journal(self.hass),
                         scenarios=self.scenario_adapter,
                         command_inspection=CommandInspection(self.hass),
+                        generation=lambda entry: binding_generation(self.hass, entry),
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):
