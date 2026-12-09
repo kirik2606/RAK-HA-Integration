@@ -50,6 +50,17 @@ LOCATION = {
 FIELDS = {**NUMERIC, **BINARY}
 ALL_FIELDS = {**FIELDS, **LOCATION}
 
+# Prizrak 1.0.3 const.SENSOR_TYPES declares these native units, but its
+# sensor.py sets _attr_unit_of_measurement instead of _attr_native_unit_of_measurement.
+# HA 2026.12 can therefore omit the unit entirely. Only exact registered
+# source fields may use their known native unit for read-only display/history.
+# A nonempty unexpected unit still fails validation. Never use this fallback
+# as evidence for autonomous actions or native numeric conditions.
+DISPLAY_UNIT_FALLBACK = {
+    key: field.unit for key, field in ALL_FIELDS.items()
+    if field.domain == "sensor" and field.unit is not None
+}
+
 
 def resolve_entity(hass, binding, field):
     registry = er.async_get(hass)
@@ -87,7 +98,7 @@ def normalized_number(raw, actual_unit, field):
     return number
 
 
-def project(state, field):
+def project(state, field, *, display=False):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
@@ -106,7 +117,12 @@ def project(state, field):
                 raise ValueError
             value = raw == "on"
         else:
-            value = normalized_number(raw, state.attributes.get("unit_of_measurement"), field)
+            actual_unit = state.attributes.get("unit_of_measurement")
+            if (display and actual_unit is None
+                    and ALL_FIELDS.get(field.suffix) == field
+                    and field.suffix in DISPLAY_UNIT_FALLBACK):
+                actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
+            value = normalized_number(raw, actual_unit, field)
     except (ValueError, TypeError, OverflowError):
         result["quality"] = "invalid"
         return result
@@ -120,7 +136,7 @@ class Telemetry:
     def __init__(self, hass):
         self.hass = hass
 
-    def snapshot(self, entry_id, *, location=False):
+    def snapshot(self, entry_id, *, location=False, display=False):
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -128,7 +144,7 @@ class Telemetry:
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field)
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display)
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None

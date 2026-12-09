@@ -61,7 +61,7 @@ class Subscription:
         self._authorize()
         if self._mapping() != self.mapping:
             raise TelemetryUnavailable("Registry changed; subscribe again")
-        result = self.telemetry.snapshot(self.entry_id, location=self.scope == "location")
+        result = self.telemetry.snapshot(self.entry_id, location=self.scope == "location", display=True)
         self._authorize()
         return result
 

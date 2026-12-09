@@ -124,7 +124,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     sensor = "sensor." + selected_label.replace("-", "_") + "_speed"
     expected_speed = 0 if selected_label == "synthetic-a" else 42
     expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
-           body={"state": str(expected_speed + 1), "attributes": {"unit_of_measurement": "km/h"}})
+           body={"state": str(expected_speed + 1), "attributes": {}})
     expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
            body={"state": str(expected_speed), "attributes": {"unit_of_measurement": "km/h", "synthetic_private_attribute": "never-export"}})
     time.sleep(3)  # Recorder commit interval in disposable HA is one second.
@@ -168,7 +168,11 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     assert approved["reason"] == "pairing_complete"
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
-        assert c.call("vehicle.state")["result"]["fields"]["speed"]["value"] == expected_speed
+        state = c.call("vehicle.state")["result"]["fields"]
+        assert state["speed"]["value"] == expected_speed
+        assert state["battery_voltage"]["value"] == 12.5
+        assert state["battery_voltage"]["unit"] == "V"
+        assert state["battery_voltage"]["quality"] == "unverified"
         caps = c.call("capabilities")["result"]
         assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
         assert c.call("scenario.list")["ok"]
@@ -221,10 +225,12 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         idle = c.call("vehicle.events")["result"]
         assert idle == {"sequence": 0, "kind": "idle", "scope": "state"}
         expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
-               body={"state": str(expected_speed + 2), "attributes": {"unit_of_measurement": "km/h"}})
+               body={"state": str(expected_speed + 2), "attributes": {}})
         delta = c.call("vehicle.events")["result"]
         assert delta["sequence"] == 1 and delta["kind"] == "delta"
         assert delta["fields"]["speed"]["value"] == expected_speed + 2
+        assert delta["fields"]["speed"]["unit"] == "km/h"
+        assert delta["fields"]["speed"]["quality"] == "unverified"
         assert "latitude" not in delta["fields"] and "longitude" not in delta["fields"]
         assert c.call("vehicle.unsubscribe")["ok"]
         assert not c.call("vehicle.events")["ok"]
@@ -398,3 +404,6 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     print("PASS: actual HA route, manual button exactly once, scope, confirmation, revocation", flush=True)
     from test_android_client import test_android
     test_android(admin, entry, menu, submit, options, expected_speed + 2)
+    # Subsequent native execution tests retain strict typed speed evidence.
+    expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
+           body={"state": str(expected_speed + 2), "attributes": {"unit_of_measurement": "km/h"}})

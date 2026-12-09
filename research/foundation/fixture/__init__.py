@@ -18,11 +18,11 @@ async def async_setup_entry(hass, entry):
         readings = (
             ("sensor", "speed", "0" if value == "synthetic-a" else "42", "km/h"),
             ("sensor", "rpm", "0" if value == "synthetic-a" else "1200", "RPM"),
-            ("sensor", "battery_voltage", "12.5", "V"),
+            ("sensor", "battery_voltage", "12.5", None),
             ("sensor", "temperature", "68", "°F"),
             ("sensor", "fuel_level", "nan", "L"),
             ("sensor", "odometer", "99", "unexpected"),
-            ("sensor", "latitude", "52" if value == "synthetic-a" else "48", "°"),
+            ("sensor", "latitude", "52" if value == "synthetic-a" else "48", None),
             ("sensor", "longitude", "4", "°"),
             ("binary_sensor", "ignition", "off", None),
             ("binary_sensor", "connection", "on", None),

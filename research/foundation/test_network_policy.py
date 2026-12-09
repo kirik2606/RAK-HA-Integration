@@ -236,6 +236,36 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(trusted_admin_context(req, []))
         self.assertFalse(trusted_admin_context(req, TRUSTED, cloud=True))
 
+    def test_prizrak_missing_units_display_only(self):
+        from types import SimpleNamespace
+        from custom_components.rak_ha.telemetry import ALL_FIELDS, project
+        examples = {"speed": "42", "rpm": "1200", "battery_voltage": "12.5",
+                    "temperature": "-5", "outside_temperature": "-8",
+                    "engine_temperature": "80", "odometer": "12345",
+                    "fuel_level": "35", "gsm_level": "55", "latitude": "52",
+                    "longitude": "4", "gnss_speed": "41", "altitude": "30",
+                    "azimuth": "180"}
+        for name, raw in examples.items():
+            field = ALL_FIELDS[name]
+            state = SimpleNamespace(state=raw, attributes={}, last_updated=datetime.now(timezone.utc))
+            value = project(state, field, display=True)
+            self.assertEqual(value["value"], float(raw), name)
+            self.assertEqual(value["unit"], field.unit)
+            self.assertEqual(value["quality"], "unverified")
+            self.assertIsNone(value["vehicle_measured_at"])
+            self.assertEqual(project(state, field)["quality"], "invalid")
+            state.attributes = {"unit_of_measurement": "unexpected"}
+            self.assertEqual(project(state, field, display=True)["quality"], "invalid")
+            state.attributes = {}
+            for raw_bad, expected in (("nan", "invalid"), ("inf", "invalid"),
+                                      ("unknown", "unknown"), ("unavailable", "unavailable")):
+                state.state = raw_bad
+                self.assertEqual(project(state, field, display=True)["quality"], expected)
+                self.assertIsNone(project(state, field, display=True)["value"])
+        for name, raw in (("latitude", "91"), ("longitude", "181"), ("speed", "-1"), ("gsm_level", "101")):
+            state = SimpleNamespace(state=raw, attributes={}, last_updated=datetime.now(timezone.utc))
+            self.assertEqual(project(state, ALL_FIELDS[name], display=True)["quality"], "invalid")
+
     async def test_independent_outer_and_inner_trust(self):
         with self.assertRaises(ClientConnectorCertificateError):
             await self.client.ws_connect(self.proxy_url)

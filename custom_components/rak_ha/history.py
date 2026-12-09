@@ -98,5 +98,5 @@ class History:
             result["truncated"] = True
             if states[MAX_POINTS - 1].last_updated < states[MAX_POINTS].last_updated:
                 result["next_start"] = states[MAX_POINTS - 1].last_updated.isoformat()
-        result["points"] = [project(state, field) for state in states[:MAX_POINTS]]
+        result["points"] = [project(state, field, display=True) for state in states[:MAX_POINTS]]
         return result
