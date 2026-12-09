@@ -1,4 +1,6 @@
 """Development build: persistent security and limited authenticated read API."""
+import logging
+
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
@@ -17,6 +19,7 @@ SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
 SCENARIO_OBSERVER = "rak_ha.scenario_observer"
 GATEWAY_RUNTIME = "rak_ha.gateway_runtime"
 RECOVERY_RUNTIME = "rak_ha.recovery_runtime"
+_LOGGER = logging.getLogger(__name__)
 
 
 def active_binding(hass, entry_id):
@@ -82,6 +85,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         gateway = GatewayView(hass)
         hass.http.register_view(gateway)
         hass.data[GATEWAY_RUNTIME] = gateway
+    # HA setup, never a phone request, provisions the restricted server identity.
+    if not gate.paused:
+        from .native_management import ensure_management
+        try:
+            await ensure_management(hass, entry.entry_id)
+        except (OwnershipError, SecurityStorageError, ValueError):
+            _LOGGER.warning("RAK HA native scenario management unavailable")
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = object()
     return True
 
@@ -91,7 +101,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entries is not None:
         entries.pop(entry.entry_id, None)
         # Unload invalidates live adapters by binding generation. The
-        # explicit, session-bound delegation persists through a reload.
+        # integration-owned system authorization persists through a reload.
         pairing = hass.data.get(PAIRING_RUNTIME)
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)
@@ -110,7 +120,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove only this entry's stored administrator delegation."""
+    """Remove the dedicated system account and entry's authorization reference."""
+    from .native_management import remove_management
+    await remove_management(hass, entry.entry_id)
     runtime = hass.data.get(SECURITY_RUNTIME)
     if runtime is None:
         runtime = SecurityStore(hass)

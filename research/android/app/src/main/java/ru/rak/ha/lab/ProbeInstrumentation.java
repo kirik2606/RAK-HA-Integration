@@ -284,13 +284,23 @@ public final class ProbeInstrumentation extends Instrumentation {
                     } else {
                         require(proof.getBoolean("ok") && proof.getJSONObject("result").getBoolean("authenticated"));
                         JSONObject caps = channel.ok("capabilities", null);
-                        require(caps.getJSONArray("permissions").length()==1
-                            && "vehicle.read".equals(caps.getJSONArray("permissions").getString(0))
-                            && !caps.getBoolean("commands_available"));
+                        if ("full".equals(mode)) {
+                            require(caps.getJSONArray("permissions").length()==12
+                                && caps.getBoolean("scenario_management_available"));
+                        } else {
+                            require(caps.getJSONArray("permissions").length()==1
+                                && "vehicle.read".equals(caps.getJSONArray("permissions").getString(0))
+                                && !caps.getBoolean("commands_available"));
+                        }
                         JSONObject fields = channel.ok("vehicle.state", null).getJSONObject("fields");
                         require(fields.getJSONObject("speed").getDouble("value")==Double.parseDouble(args.getString("speed")));
-                        channel.denied("vehicle.location", null);
-                        channel.denied("scenario.list", null);
+                        if ("full".equals(mode)) {
+                            channel.ok("vehicle.location", null);
+                            channel.ok("scenario.list", null);
+                        } else {
+                            channel.denied("vehicle.location", null);
+                            channel.denied("scenario.list", null);
+                        }
                         channel.ok("session.close", null);
                     }
                 }

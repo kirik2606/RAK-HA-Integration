@@ -32,8 +32,7 @@ def encoded(qr):
 def test_android(admin, entry, menu, submit, options, speed):
     if os.environ.get("RAK_ANDROID_TEST") != "1":
         return
-    pair = menu(admin, entry, "pair")
-    form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, options)
+    form = menu(admin, entry, "pair")
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     wrong = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -41,6 +40,11 @@ def test_android(admin, entry, menu, submit, options, speed):
     proof = run_probe("pair", qr=encoded(qr))
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
+    run_probe("full", speed=speed)
+    phones = menu(admin, entry, "phones")
+    phone = submit(admin, phones, {"client": proof["client_id"]}, options)
+    assert submit(admin, phone, {"permissions": ["vehicle_read"], "revoke": False,
+                                 "confirm": True}, options)["reason"] == "phone_saved"
     run_probe("read", speed=speed)
     phones = menu(admin, entry, "phones")
     phone = submit(admin, phones, {"client": proof["client_id"]}, options)

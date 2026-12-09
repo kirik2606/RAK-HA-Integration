@@ -1,8 +1,8 @@
 """Native HA transport restricted to the existing local HTTP/HTTPS listener.
 
 No persistent token, custom YAML writer, arbitrary URL, service or full HA
-lifecycle operation. The production grant references an existing HA
-administrator session, which is checked on every operation. The caller must enforce object
+lifecycle operation. Production uses a local-only system administrator account owned by this entry,
+validated on every operation. Normal administrator sessions are laboratory only. The caller must enforce object
 ownership and the phone's independent permissions before each operation.
 """
 import asyncio
@@ -15,7 +15,7 @@ from time import monotonic, time
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, Fingerprint
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from homeassistant.auth.models import TOKEN_TYPE_NORMAL
+from homeassistant.auth.models import TOKEN_TYPE_NORMAL, TOKEN_TYPE_SYSTEM
 from homeassistant.helpers import entity_registry as er
 
 from .native_scenarios import action_matches, native_id
@@ -25,6 +25,13 @@ from .security_store import canonical_uuid
 CONFIG = "/api/config/automation/config/"
 MAX_RESPONSE = 65536
 GRANT_SECONDS = 300
+SYSTEM_USER_PREFIX = "RAK HA internal "
+
+
+def system_user_matches(user, entry_id):
+    return bool(user.system_generated and not user.is_owner
+                and user.name == SYSTEM_USER_PREFIX + entry_id
+                and user.local_only is True and not user.credentials)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +40,7 @@ class NativeGrant:
     admin_id: str
     refresh_id: str
     deadline: float | None
+    system: bool = False
 
     @classmethod
     def from_admin(cls, hass, entry_id, user, refresh_id, *, persistent=False):
@@ -49,7 +57,8 @@ class NativeGrant:
         refresh = hass.auth.async_get_refresh_token(self.refresh_id)
         if (refresh is None or refresh.user.id != self.admin_id
                 or not refresh.user.is_active or not refresh.user.is_admin
-                or refresh.token_type != TOKEN_TYPE_NORMAL
+                or refresh.token_type != (TOKEN_TYPE_SYSTEM if self.system else TOKEN_TYPE_NORMAL)
+                or (self.system and not system_user_matches(refresh.user, self.entry_id))
                 or (refresh.expire_at is not None and time() >= refresh.expire_at)):
             raise OwnershipError("Native authorization unavailable")
         return refresh
