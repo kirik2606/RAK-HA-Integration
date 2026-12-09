@@ -199,7 +199,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.status, 403)
         self.assertEqual(self.peers, [])
 
-    async def test_admin_context_is_not_phone_http_policy(self):
+    async def test_admin_context_local_http_and_remote_https_only(self):
         from unittest.mock import Mock
         from multidict import CIMultiDict
         req = Mock()
@@ -209,7 +209,20 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         req.transport.get_extra_info.side_effect = lambda name: (
             ("192.168.1.7", 1234) if name == "peername" else None)
         self.assertEqual(network_peer(req, []), "192.168.1.7")
+        self.assertTrue(trusted_admin_context(req, []))
+        self.assertFalse(trusted_admin_context(req, [], cloud=True))
+        self.assertFalse(trusted_admin_context(req, [ip_network("192.168.1.0/24")]))
+        # Public peers and forwarded plaintext remain forbidden.
+        req.remote = "203.0.113.10"
+        req.transport.get_extra_info.side_effect = lambda name: (
+            ("203.0.113.10", 1234) if name == "peername" else None)
         self.assertFalse(trusted_admin_context(req, []))
+        req.headers = CIMultiDict({"X-Forwarded-For": "192.168.1.7", "X-Forwarded-Proto": "http"})
+        req.transport.get_extra_info.side_effect = lambda name: (
+            ("127.0.0.1", 1234) if name == "peername" else None)
+        req.remote = "192.168.1.7"
+        self.assertFalse(trusted_admin_context(req, TRUSTED))
+        req.headers = CIMultiDict()
         req.remote = "127.0.0.2"
         req.transport.get_extra_info.side_effect = lambda name: (
             ("127.0.0.2", 1234) if name == "peername" else None)
