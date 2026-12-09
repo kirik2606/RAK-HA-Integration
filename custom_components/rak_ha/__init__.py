@@ -6,12 +6,14 @@ from homeassistant.exceptions import ConfigEntryError
 from .const import DOMAIN
 from .pairing import Pairing
 from .execution import ExecutionLedger, ExecutionError, MARKER as EXECUTION_MARKER
+from .scenario_ownership import ScenarioOwnership, OwnershipError, MARKER as SCENARIO_MARKER
 from .vehicles import binding_available
 from .security_store import MARKER, SecurityStore, SecurityStorageError
 
 SECURITY_RUNTIME = "rak_ha.security_runtime"
 PAIRING_RUNTIME = "rak_ha.pairing_runtime"
 EXECUTION_RUNTIME = "rak_ha.execution_runtime"
+SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
 
 
 def active_binding(hass, entry_id):
@@ -37,9 +39,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await ledger.async_initialize(server_id)
     except ExecutionError:
         raise ConfigEntryError("RAK HA execution ledger requires recovery") from None
-    if MARKER not in entry.data or EXECUTION_MARKER not in entry.data:
+    scenarios = hass.data.get(SCENARIO_RUNTIME)
+    if scenarios is None:
+        scenarios = hass.data[SCENARIO_RUNTIME] = ScenarioOwnership(hass)
+    try:
+        await scenarios.async_initialize(server_id)
+    except OwnershipError:
+        raise ConfigEntryError("RAK HA scenario metadata requires recovery") from None
+    if any(key not in entry.data for key in (MARKER, EXECUTION_MARKER, SCENARIO_MARKER)):
         hass.config_entries.async_update_entry(
-            entry, data={**entry.data, MARKER: server_id, EXECUTION_MARKER: server_id})
+            entry, data={**entry.data, MARKER: server_id, EXECUTION_MARKER: server_id,
+                         SCENARIO_MARKER: server_id})
     if PAIRING_RUNTIME not in hass.data:
         hass.data[PAIRING_RUNTIME] = Pairing(runtime, lambda entry_id: active_binding(hass, entry_id))
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = True
@@ -58,4 +68,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.data.pop(PAIRING_RUNTIME, None)
             hass.data.pop(SECURITY_RUNTIME, None)
             hass.data.pop(EXECUTION_RUNTIME, None)
+            hass.data.pop(SCENARIO_RUNTIME, None)
     return True

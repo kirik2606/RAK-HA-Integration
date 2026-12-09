@@ -50,6 +50,7 @@ async def async_setup_entry(hass, entry):
         websocket_api.async_register_command(hass, lab_ledger)
         websocket_api.async_register_command(hass, lab_journal)
         websocket_api.async_register_command(hass, lab_native_compile)
+        websocket_api.async_register_command(hass, lab_ownership)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -149,8 +150,7 @@ async def lab_journal(hass, connection, msg):
 @websocket_api.async_response
 async def lab_native_compile(hass, connection, msg):
     """Generate only a synthetic configuration. No service is executed."""
-    from uuid import uuid4
-    from custom_components.rak_ha import active_binding
+    from custom_components.rak_ha import active_binding, SCENARIO_RUNTIME
     from custom_components.rak_ha.native_scenarios import compile_native, native_entity
     entries = [e for e in hass.config_entries.async_entries("rak_ha")
                if active_binding(hass, e.entry_id)]
@@ -161,6 +161,40 @@ async def lab_native_compile(hass, connection, msg):
             "trigger": {"type": "time", "at": "08:00", "weekdays": [0, 1]},
             "conditions": {"field": "ignition", "operator": "eq", "value": False},
             "action": "start"}
-    result = compile_native(spec, str(uuid4()), 0,
-                            lambda field: native_entity(hass, entries[0].data, field))
+    entry = entries[0]
+    binding = {**entry.data, "entry_id": entry.entry_id}
+    scenario_id = await hass.data[SCENARIO_RUNTIME].reserve(binding)
+    result = compile_native(spec, scenario_id, 0,
+                            lambda field: native_entity(hass, entry.data, field))
     connection.send_result(msg["id"], result)
+
+@websocket_api.websocket_command({
+    "type": "rak_ha_foundation_lab/ownership", "operation": str, "config": dict,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_ownership(hass, connection, msg):
+    """CI-only metadata test, no native write or vehicle action."""
+    from custom_components.rak_ha import active_binding, SCENARIO_RUNTIME
+    from custom_components.rak_ha.scenario_ownership import OwnershipError
+    entries = [e for e in hass.config_entries.async_entries("rak_ha")
+               if active_binding(hass, e.entry_id)]
+    if len(entries) != 1:
+        connection.send_error(msg["id"], "denied", "Synthetic binding unavailable")
+        return
+    entry = entries[0]
+    binding = {**entry.data, "entry_id": entry.entry_id}
+    config = msg["config"]
+    identifier = config["id"].removeprefix("rak_ha_")
+    store = hass.data[SCENARIO_RUNTIME]
+    try:
+        if msg["operation"] == "ack":
+            await store.acknowledge_created(identifier, binding, config)
+        elif msg["operation"] == "revoke":
+            await store.revoke(identifier, binding)
+        elif msg["operation"] != "check":
+            raise OwnershipError
+    except (OwnershipError, ValueError):
+        connection.send_error(msg["id"], "denied", "Synthetic ownership denied")
+        return
+    connection.send_result(msg["id"], {"owns": store.owns(identifier, binding, config)})

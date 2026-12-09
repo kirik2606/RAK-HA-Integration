@@ -80,7 +80,7 @@ def compile_native(spec, scenario_id, existing_count, resolver):
     conditions = [] if spec["conditions"] is None else [condition(spec["conditions"], entity)]
     return {"id": key, "alias": spec["name"], "triggers": [native],
             "conditions": conditions,
-            "actions": [{"action": ACTION, "data": {"scenario_id": scenario_id}}],
+            "actions": [{"action": ACTION, "data": {"scenario_id": scenario_id, "operation": spec["action"]}}],
             "mode": "single", "initial_state": False}
 
 
@@ -89,7 +89,16 @@ def action_matches(config, scenario_id):
     try:
         if config["id"] != native_id(scenario_id):
             return False
-        return (config.get("mode") == "single"
-                and config["actions"] == [{"action": ACTION, "data": {"scenario_id": scenario_id}}])
+        actions = config["actions"]
+        if type(actions) is not list or len(actions) != 1:
+            return False
+        action = actions[0]
+        if type(action) is not dict or set(action) != {"action", "data"}:
+            return False
+        data = action["data"]
+        return (config.get("mode") == "single" and action["action"] == ACTION
+                and type(data) is dict and set(data) == {"scenario_id", "operation"}
+                and data["scenario_id"] == scenario_id
+                and data["operation"] in ("start", "stop"))
     except (ValueError, TypeError, KeyError):
         return False

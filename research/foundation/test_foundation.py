@@ -185,6 +185,11 @@ def test_compiled_native(admin, ordinary):
     assert saved["actions"] == config["actions"]
     assert saved["triggers"] == config["triggers"]
     assert saved["initial_state"] is False
+    saved["id"] = key
+    def ownership(op):
+        return ws_call(admin, type="rak_ha_foundation_lab/ownership", operation=op, config=saved)
+    assert ownership("check")["result"]["owns"] is False
+    assert ownership("ack")["result"]["owns"] is True
     # Native enable works, but an explicit initial_state is reapplied on reload.
     entity = current_entity(admin, key)["entity_id"]
     expect("POST", "/api/services/automation/turn_on", 200, token=admin,
@@ -192,6 +197,14 @@ def test_compiled_native(admin, ordinary):
     assert current_entity(admin, key)["state"] == "on"
     expect("POST", path, 200, token=admin, body=config)
     await_entity(admin, key, present=True)
+    assert ownership("revoke")["result"]["owns"] is False
+    expect("DELETE", path, 200, token=admin)
+    await_entity(admin, key, present=False)
+    # Native upsert can recreate the ID, but the tombstone is not restored.
+    expect("POST", path, 200, token=admin, body=config)
+    await_entity(admin, key, present=True)
+    assert ownership("check")["result"]["owns"] is False
+    assert not ownership("ack")["success"]
     expect("DELETE", path, 200, token=admin)
     await_entity(admin, key, present=False)
     print("PASS: compiled native HA config, disabled creation, native enable, initial_state reload behavior and delete", flush=True)
