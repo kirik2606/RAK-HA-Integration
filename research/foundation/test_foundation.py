@@ -202,6 +202,40 @@ def test_compiled_native(admin, ordinary):
     loaded(admin, "prizrak")
     await_entity(admin, key, present=True)
     assert ownership("check")["result"]["owns"] is True
+    # Test the normal restore-state path with a genuine HA administrator
+    # edit, not an automatic config update made by the integration.
+    admin_edit = dict(config)
+    admin_edit.pop("initial_state")
+    admin_edit["alias"] = "Synthetic native admin edit"
+    expect("POST", path, 200, token=admin, body=admin_edit)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert "initial_state" not in saved
+    assert ownership("check")["result"]["owns"] is True
+    entity = current_entity(admin, key)["entity_id"]
+    expect("POST", "/api/services/automation/turn_on", 200, token=admin,
+           body={"entity_id": entity})
+    assert current_entity(admin, key)["state"] == "on"
+    # Change alias so native reload cannot be optimized as a no-op.
+    admin_edit["alias"] = "Synthetic native admin edit enabled"
+    expect("POST", path, 200, token=admin, body=admin_edit)
+    for _ in range(60):
+        state = current_entity(admin, key)
+        if state and state["state"] == "on" and state["attributes"].get("friendly_name") == admin_edit["alias"]:
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Native reload did not preserve enabled state")
+    entity = state["entity_id"]
+    expect("POST", "/api/services/automation/turn_off", 200, token=admin,
+           body={"entity_id": entity})
+    admin_edit["alias"] = "Synthetic native admin edit disabled"
+    expect("POST", path, 200, token=admin, body=admin_edit)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert saved["alias"] == admin_edit["alias"]
+    assert ownership("check")["result"]["owns"] is True
+    print("PASS: native administrator edit without initial_state preserves on/off on targeted reload", flush=True)
     assert ownership("revoke")["result"]["owns"] is False
     expect("DELETE", path, 200, token=admin)
     await_entity(admin, key, present=False)
