@@ -173,13 +173,15 @@ class SecurityStore:
         return self._data["server_id"], key.public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
-    async def async_register(self, entry_id, public_key, permissions):
+    async def async_register(self, entry_id, public_key, permissions, *, client_id=None):
         """Trusted internal caller only, after explicit administrator approval."""
         async with self.lock:
             if self._data is None:
                 raise SecurityStorageError("Security state unavailable")
             data = deepcopy(self._data)
-            client_id = str(uuid4())
+            client_id = str(uuid4()) if client_id is None else canonical_uuid(client_id)
+            if client_id in data["clients"]:
+                raise SecurityStorageError("Client identity already exists")
             data["clients"][client_id] = {
                 "entry_id": entry_id, "public_key": public_key,
                 "permissions": sorted(permissions), "revoked": False,

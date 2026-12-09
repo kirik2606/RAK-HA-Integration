@@ -1,0 +1,163 @@
+"""Experimental request dispatcher inside the authenticated inner TLS tunnel.
+
+No HA HTTP view is registered by this module. The only operations available
+are pairing, key authentication, scoped capabilities and connection close.
+No vehicle state, HA token, entity identifier, command or mutation API.
+"""
+import base64
+import binascii
+import json
+import re
+import secrets
+
+from .pairing import PairingError, b64
+from .security_store import SecurityStorageError, canonical_uuid
+from .sessions import ConnectionSession, SessionError
+from .transport import TransportError
+
+MAX_REQUEST_BYTES = 8192
+MAX_REQUESTS = 64
+MAX_AUTH_ATTEMPTS = 6
+
+_OPERATIONS = {
+    "pair.begin": {"invitation_id", "invitation", "public_key"},
+    "pair.prove": {"invitation_id", "signature"},
+    "auth.challenge": {"client_id"},
+    "auth.prove": {"signature"},
+    "capabilities": set(),
+    "session.close": set(),
+}
+
+
+class ProtocolError(Exception):
+    """Malformed or unsupported request."""
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ProtocolError("Duplicate field")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value):
+    raise ProtocolError("Invalid constant")
+
+
+def decode_request(raw):
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_REQUEST_BYTES:
+        raise ProtocolError("Invalid request size")
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                           parse_constant=_reject_constant)
+        if not isinstance(value, dict):
+            raise ValueError
+        op = value.get("op")
+        rid = value.get("id")
+        if (not isinstance(op, str) or op not in _OPERATIONS
+                or type(rid) is not int or not 1 <= rid <= 2147483647
+                or set(value) != {"id", "op"} | _OPERATIONS[op]
+                or any(not isinstance(value[k], str) or len(value[k]) > 512
+                       for k in _OPERATIONS[op])):
+            raise ValueError
+        return value
+    except (ValueError, TypeError, RecursionError, UnicodeError) as error:
+        raise ProtocolError("Invalid request") from None
+
+
+def decode_b64(value, max_length):
+    if not value or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ProtocolError("Invalid encoding")
+    try:
+        raw = base64.b64decode(value + "=" * (-len(value) % 4),
+                               altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error):
+        raise ProtocolError("Invalid encoding") from None
+    if not 0 < len(raw) <= max_length or b64(raw) != value:
+        raise ProtocolError("Invalid encoding")
+    return raw
+
+
+class Protocol:
+    def __init__(self, pairing, store, binding_valid):
+        self.pairing = pairing
+        self.store = store
+        self.session = ConnectionSession(store, binding_valid)
+        self.channel = secrets.token_bytes(32)
+        self.last_id = 0
+        self.attempts = 0
+        self.closed = False
+        self.invitation_id = None
+
+    def close(self):
+        self.session.close()
+        self.closed = True
+
+    def _count_attempt(self):
+        self.attempts += 1
+        if self.attempts > MAX_AUTH_ATTEMPTS:
+            self.close()
+            raise ProtocolError("Attempt limit")
+
+    async def dispatch(self, raw):
+        if self.closed:
+            raise ProtocolError("Connection closed")
+        request = decode_request(raw)
+        rid, op = request["id"], request["op"]
+        if rid <= self.last_id:
+            self.close()
+            raise ProtocolError("Request ID must increase")
+        self.last_id = rid
+        try:
+            if op == "pair.begin":
+                self._count_attempt()
+                if self.invitation_id is not None:
+                    raise ProtocolError("One pairing per connection")
+                key = canonical_uuid(request["invitation_id"])
+                public = decode_b64(request["public_key"], 256)
+                challenge = await self.pairing.begin(key, request["invitation"], public, self.channel)
+                self.invitation_id = key
+                result = {"challenge": challenge, "channel": b64(self.channel)}
+            elif op == "pair.prove":
+                key = canonical_uuid(request["invitation_id"])
+                if key != self.invitation_id:
+                    raise ProtocolError("Pairing mismatch")
+                code = await self.pairing.prove(key, decode_b64(request["signature"], 80), self.channel)
+                candidate = await self.pairing.verified_client_id(key, self.channel)
+                result = {"code": code, "client_id": candidate, "approval_required": True}
+            elif op == "auth.challenge":
+                self._count_attempt()
+                result = self.session.challenge(request["client_id"])
+            elif op == "auth.prove":
+                self.session.authenticate(decode_b64(request["signature"], 80))
+                result = {"authenticated": True, "expires_in": 900}
+            elif op == "capabilities":
+                result = self.session.capabilities()
+            elif op == "session.close":
+                self.close()
+                result = {"closed": True}
+            else:
+                raise ProtocolError("Unsupported operation")
+        except (PairingError, SessionError, ValueError, TypeError):
+            return {"id": rid, "ok": False, "error": "forbidden"}
+        except SecurityStorageError:
+            self.close()
+            return {"id": rid, "ok": False, "error": "unavailable"}
+        return {"id": rid, "ok": True, "result": result}
+
+
+async def serve_encrypted(tunnel, pairing, store, binding_valid):
+    """Called on a dedicated WebSocket; caller owns admission and closure."""
+    protocol = Protocol(pairing, store, binding_valid)
+    try:
+        await tunnel.handshake()
+        for _ in range(MAX_REQUESTS):
+            message = await tunnel.receive()
+            response = await protocol.dispatch(message)
+            await tunnel.send(json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
+            if protocol.closed:
+                break
+    finally:
+        protocol.close()

@@ -114,3 +114,15 @@ class ConnectionSession:
         if not self.permits(permission):
             raise SessionError("Permission denied")
         return self._entry
+
+    def capabilities(self):
+        """Report current scoped permissions, without returning HA identifiers."""
+        from .security_store import PERMISSIONS
+
+        if (self._closed or self._client is None or self.clock() >= self._deadline
+                or not self.store.ready or not self.binding_valid(self._entry)
+                or self.store.client_identity(self._client) is None):
+            raise SessionError("Authentication required")
+        return {"permissions": sorted(p for p in PERMISSIONS if self.permits(p)),
+                "vehicle_data_available": False, "commands_available": False,
+                "scenarios_available": False}

@@ -77,6 +77,9 @@ def test_security_store(admin, entry):
                    capture_output=True, timeout=60)
     await_restart(admin)
     loaded(admin, "rak_ha")
+    loaded(admin, "prizrak")  # Source setup can complete after the gateway.
+    diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
+    assert diag["data"]["binding_available"], "Vehicle binding unavailable after HA restart"
     assert security_digest() == initial, "Identity changed on HA restart"
     print("PASS: private security store, empty permissions, identity preserved on reload and restart", flush=True)
 
@@ -116,6 +119,7 @@ def test_native_pairing_ui(admin, ordinary, entry):
     empty = menu(admin, entry, "phones")
     assert empty["type"] == "abort" and empty["reason"] == "no_phones"
     pair = menu(admin, entry, "pair")
+    assert pair["type"] == "form" and pair["step_id"] == "pair", (pair["type"], pair.get("reason"))
     bad = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": False}, OPTIONS)
     assert bad["errors"]["trusted"] == "trusted_required"
     form = submit(admin, bad, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)

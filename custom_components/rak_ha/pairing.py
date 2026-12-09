@@ -56,6 +56,7 @@ class Invitation:
     channel: bytes | None = None
     verified: bool = False
     code: str | None = None
+    client_id: str | None = None
 
 
 class Pairing:
@@ -149,6 +150,7 @@ class Pairing:
                 del self.pending[key]
                 raise PairingError("Pairing unavailable") from None
             item.verified = True
+            item.client_id = str(uuid4())
             item.code = f"{secrets.randbelow(1000000):06d}"
             return item.code
 
@@ -162,10 +164,18 @@ class Pairing:
                 raise PairingError("Pairing unavailable")
             del self.pending[key]
             return await self.store.async_register(
-                item.entry_id, item.public_key, item.permissions)
+                item.entry_id, item.public_key, item.permissions, client_id=item.client_id)
 
     async def cancel_entry(self, entry_id):
         async with self.lock:
             for key, item in list(self.pending.items()):
                 if item.entry_id == entry_id:
                     del self.pending[key]
+
+    async def verified_client_id(self, key, channel):
+        """Return the reserved ID only to the same proven connection."""
+        async with self.lock:
+            item = self._get(key)
+            if not item.verified or item.channel != channel:
+                raise PairingError("Pairing unavailable")
+            return item.client_id
