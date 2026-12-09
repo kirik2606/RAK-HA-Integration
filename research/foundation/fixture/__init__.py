@@ -14,6 +14,16 @@ async def async_setup_entry(hass, entry):
             name=value,
         )
     websocket_api.async_register_command(hass, lab_prove)
+    # This route exists only in the synthetic CI source component.
+    from custom_components.rak_ha.gateway import GatewayView
+    if "rak_ha_foundation_lab.gateway" not in hass.data:
+        class LabGateway(GatewayView):
+            url = "/api/rak_ha_lab/v1/connect"
+            name = "api:rak_ha_lab:connect"
+        gateway = LabGateway(hass)
+        hass.http.register_view(gateway)
+        hass.data["rak_ha_foundation_lab.gateway"] = gateway
+        websocket_api.async_register_command(hass, lab_certificate)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -46,3 +56,13 @@ async def lab_prove(hass, connection, msg):
         connection.send_error(msg["id"], "denied", "Synthetic proof refused")
         return
     connection.send_result(msg["id"], {"code": code})
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/certificate"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_certificate(hass, connection, msg):
+    """Public test certificate for a Python client; never a production API."""
+    from custom_components.rak_ha import SECURITY_RUNTIME
+    gateway = hass.data["rak_ha_foundation_lab.gateway"]
+    _context, pem = await gateway.tls_context(hass.data[SECURITY_RUNTIME])
+    connection.send_result(msg["id"], {"certificate": pem.decode("ascii")})

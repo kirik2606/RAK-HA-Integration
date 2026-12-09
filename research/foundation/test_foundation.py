@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "native_automation"))
 from test_native import await_startup, create_owner, expect, make_nonadmin, request, ws_call
+from test_gateway import test_route
 
 FLOW = "/api/config/config_entries/flow"
 OPTIONS = "/api/config/config_entries/options/flow"
@@ -220,6 +221,8 @@ def main():
     }
     test_security_store(admin, entry)
     test_native_pairing_ui(admin, ordinary, entry)
+    test_route(admin, entry, menu, submit, OPTIONS, ws_call)
+    expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False

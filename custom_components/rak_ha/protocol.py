@@ -148,14 +148,20 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
     protocol = Protocol(pairing, store, binding_valid)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):
+            if not live():
+                break
             message = await tunnel.receive()
+            if not live():
+                break
             response = await protocol.dispatch(message)
+            if not live():
+                break
             await tunnel.send(json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
             if protocol.closed:
                 break
