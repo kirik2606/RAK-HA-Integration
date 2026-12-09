@@ -1,7 +1,7 @@
 {
   "domain": "rak_ha",
   "name": "RAK HA",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "config_flow": true,
   "documentation": "https://github.com/kirik2606/RAK-HA-Integration",
   "issue_tracker": "https://github.com/kirik2606/RAK-HA-Integration/issues",

@@ -6,6 +6,7 @@ import argparse
 import ast
 import hashlib
 import json
+import re
 from pathlib import Path
 import tempfile
 import zipfile
@@ -17,13 +18,16 @@ COMPONENT = ROOT / "custom_components" / "rak_ha"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, help="CI-only preflight archive path")
+    parser.add_argument("--version", help="Require an exact manifest version for release")
     args = parser.parse_args()
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
     catalog = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
     assert manifest["domain"] == "rak_ha"
     assert catalog["name"] == manifest["name"]
     assert catalog["homeassistant"] == "2026.12.0"
-    assert manifest["version"] == "0.0.0", "Internal preflight must not publish a release"
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", manifest["version"])
+    if args.version is not None:
+        assert manifest["version"] == args.version
     files = []
     for path in sorted(COMPONENT.rglob("*")):
         assert not path.is_symlink(), "Symlink in package"
@@ -31,7 +35,12 @@ def main():
             continue
         rel = path.relative_to(COMPONENT)
         assert not any(part.startswith(".") or part == "__pycache__" for part in rel.parts)
-        assert path.suffix in (".py", ".json", ".yaml", ".yml", ".md"), str(rel)
+        assert path.suffix in (".py", ".json", ".yaml", ".yml", ".md", ".png"), str(rel)
+        if path.suffix == ".png":
+            raw = path.read_bytes()
+            assert rel.as_posix() == "brand/icon.png"
+            assert raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR"
+            assert int.from_bytes(raw[16:20], "big") == int.from_bytes(raw[20:24], "big") == 256
         if path.suffix == ".py":
             ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
         elif path.suffix == ".json":
@@ -39,7 +48,7 @@ def main():
         files.append(path)
     names = {path.relative_to(ROOT).as_posix() for path in files}
     for required in ("__init__.py", "manifest.json", "config_flow.py",
-                     "strings.json", "translations/ru.json", "translations/en.json"):
+                     "strings.json", "translations/ru.json", "translations/en.json", "brand/icon.png"):
         assert "custom_components/rak_ha/" + required in names
     with tempfile.TemporaryDirectory() as directory:
         archive = Path(directory) / "rak_ha-preflight.zip"
