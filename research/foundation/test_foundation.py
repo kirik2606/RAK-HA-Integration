@@ -526,6 +526,43 @@ def test_native_autonomous_stop(admin, entry, label):
     print("PASS: native HA remote-start cancellation, movement/unknown speed/lock/guard veto, exactly one synthetic button", flush=True)
 
 
+def test_known_restore_hold(admin, entry):
+    """Durable known-restore lock: no production restart or vehicle commands."""
+    flow = menu(admin, entry, "recovery")
+    denied = submit(admin, flow, {"hold": True, "confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    paused = submit(admin, denied, {"hold": True, "confirm": True}, OPTIONS)
+    assert paused["reason"] == "recovery_paused"
+    marker = "/config/.storage/rak_ha.recovery.pending"
+    assert container_python("from pathlib import Path; print(Path(" + repr(marker) + ").exists())") == "True"
+    def blocked():
+        diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]
+        assert not diag["binding_available"] and not diag["api_available"]
+        pair = menu(admin, entry, "pair")
+        assert pair["type"] == "abort" and pair["reason"] == "security_unavailable"
+        auto = menu(admin, entry, "autonomous")
+        assert submit(admin, auto, {"allow": True, "confirm": True}, OPTIONS)["reason"] == "recovery_unavailable"
+    blocked()
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    blocked()
+    subprocess.run(["docker", "restart", CONTAINER], check=True,
+                   capture_output=True, timeout=60)
+    await_restart(admin)
+    loaded(admin, "rak_ha")
+    loaded(admin, "prizrak")
+    blocked()
+    flow = menu(admin, entry, "recovery")
+    denied = submit(admin, flow, {"hold": False, "confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    resumed = submit(admin, denied, {"hold": False, "confirm": True}, OPTIONS)
+    assert resumed["reason"] == "recovery_resumed"
+    assert container_python("from pathlib import Path; print(Path(" + repr(marker) + ").exists())") == "False"
+    diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]
+    assert diag["binding_available"] and diag["api_available"]
+    print("PASS: known restore hold, fail closed across reload/restart, explicit admin review and verified resume", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -603,6 +640,7 @@ def main():
     test_native_autonomous_start(admin, entry, choices[0]["label"])
     test_native_autonomous_stop(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
+    test_known_restore_hold(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)

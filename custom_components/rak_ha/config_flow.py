@@ -7,7 +7,9 @@ from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID
 from homeassistant.helpers import selector
 from homeassistant.helpers.http import current_request
 
-from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
+from . import (PAIRING_RUNTIME, SECURITY_RUNTIME, EXECUTION_RUNTIME,
+               SCENARIO_RUNTIME, RECOVERY_RUNTIME, active_binding)
+from .recovery import RecoveryError
 from .pairing import PairingError
 from .native_management import grant_management, revoke_management
 from .scenario_ownership import OwnershipError
@@ -116,7 +118,38 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous", "recovery"])
+
+    async def async_step_recovery(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        if gate is None or not gate.initialized:
+            return self.async_abort(reason="recovery_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            else:
+                try:
+                    if user_input.get("hold") is True:
+                        await gate.async_pause()
+                        return self.async_abort(reason="recovery_paused")
+                    if user_input.get("hold") is False:
+                        await gate.async_resume(
+                            self._runtime(), self.hass.data.get(EXECUTION_RUNTIME),
+                            self.hass.data.get(SCENARIO_RUNTIME))
+                        return self.async_abort(reason="recovery_resumed")
+                except RecoveryError:
+                    return self.async_abort(reason="recovery_unavailable")
+        return self.async_show_form(
+            step_id="recovery", errors=errors,
+            data_schema=probatio.Schema({
+                probatio.Required("hold", default=gate.paused): selector.BooleanSelector(),
+                probatio.Required("confirm", default=False): selector.BooleanSelector(),
+            }))
 
     async def async_step_native_management(self, user_input=None):
         admin = self._admin()
@@ -156,13 +189,17 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
             return self.async_abort(reason="admin_required")
         if not self._trusted_admin():
             return self.async_abort(reason="secure_admin_required")
-        if not self._available():
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        paused = bool(gate is not None and gate.paused)
+        if not self._available() and not paused:
             return self.async_abort(reason="security_unavailable")
         errors = {}
         if user_input is not None:
             if user_input.get("confirm") is not True:
                 errors["confirm"] = "confirmation_required"
             elif type(user_input.get("allow")) is bool:
+                if paused and user_input["allow"]:
+                    return self.async_abort(reason="recovery_unavailable")
                 return self.async_create_entry(
                     title="", data={**self.config_entry.options,
                                     CONF_AUTONOMOUS_ALLOWED: user_input["allow"]})

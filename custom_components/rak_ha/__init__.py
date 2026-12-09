@@ -16,9 +16,13 @@ EXECUTION_RUNTIME = "rak_ha.execution_runtime"
 SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
 SCENARIO_OBSERVER = "rak_ha.scenario_observer"
 GATEWAY_RUNTIME = "rak_ha.gateway_runtime"
+RECOVERY_RUNTIME = "rak_ha.recovery_runtime"
 
 
 def active_binding(hass, entry_id):
+    gate = hass.data.get(RECOVERY_RUNTIME)
+    if gate is None or not gate.initialized or gate.paused:
+        return False
     entry = hass.config_entries.async_get_entry(entry_id)
     return bool(entry and entry.domain == DOMAIN
                 and entry.state is ConfigEntryState.LOADED
@@ -33,6 +37,11 @@ def binding_generation(hass, entry_id):
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .recovery import RecoveryGate
+    gate = hass.data.get(RECOVERY_RUNTIME)
+    if gate is None:
+        gate = hass.data[RECOVERY_RUNTIME] = RecoveryGate(hass)
+    await gate.async_initialize()
     runtime = hass.data.get(SECURITY_RUNTIME)
     if runtime is None:
         runtime = hass.data[SECURITY_RUNTIME] = SecurityStore(hass)
