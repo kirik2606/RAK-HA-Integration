@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from math import isfinite
+import json
 
 import probatio
 
@@ -39,8 +40,43 @@ def native_definition(hass, identifier):
             or state.state != "on" or state.attributes.get("id") != key
             or entity is None or entity.unique_id != key):
         return None
-    config = entity.raw_config
-    return (entity_id, config) if type(config) is dict else None
+    # HA's YAML loader attaches source-location metadata to nested
+    # list/dict/string subclasses. The closed wire-model validator expects
+    # plain JSON values, as returned by the native configuration HTTP API.
+    # Convert only a bounded JSON-shaped native definition; never use the
+    # phone's configuration, evaluate templates, or relax action ownership.
+    if entity.raw_blueprint_inputs is not None:
+        return None
+    config = plain_native_config(entity.raw_config)
+    return (entity_id, config) if config is not None else None
+
+
+def plain_native_config(config):
+    if not isinstance(config, dict):
+        return None
+    try:
+        # Refuse non-string mapping keys, ambiguous/non-JSON scalar types,
+        # and nonfinite numbers rather than letting JSON coerce them.
+        def check(value, depth=0):
+            if depth > 16:
+                raise ValueError
+            if isinstance(value, dict):
+                if any(not isinstance(key, str) for key in value):
+                    raise ValueError
+                for item in value.values():
+                    check(item, depth + 1)
+            elif isinstance(value, list):
+                for item in value:
+                    check(item, depth + 1)
+            elif value is not None and not isinstance(value, (str, bool, int, float)):
+                raise ValueError
+        check(config)
+        encoded = json.dumps(config, allow_nan=False)
+        if len(encoded.encode("utf-8")) > 65536:
+            return None
+        return json.loads(encoded)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return None
 
 
 def native_trigger_matches(trace, entity_id, spec, resolver):
