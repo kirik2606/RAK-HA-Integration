@@ -189,3 +189,12 @@ class ScenarioOwnership:
                     and action_matches(config, identifier))
         except (OwnershipError, ValueError, TypeError):
             return False
+
+    def identifiers(self, binding):
+        """Active IDs only, scoped to the exact binding."""
+        if self._data is None:
+            raise OwnershipError("Metadata unavailable")
+        key = binding_key(binding)
+        return tuple(identifier for identifier, row in self._data["scenarios"].items()
+                     if row["status"] == "active"
+                     and all(row[k] == value for k, value in key.items()))

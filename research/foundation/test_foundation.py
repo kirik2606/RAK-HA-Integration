@@ -190,13 +190,18 @@ def test_compiled_native(admin, ordinary):
         return ws_call(admin, type="rak_ha_foundation_lab/ownership", operation=op, config=saved)
     assert ownership("check")["result"]["owns"] is False
     assert ownership("ack")["result"]["owns"] is True
-    # Native enable works, but an explicit initial_state is reapplied on reload.
+    # An identical POST may be a no-op. Test actual Core restart instead.
     entity = current_entity(admin, key)["entity_id"]
     expect("POST", "/api/services/automation/turn_on", 200, token=admin,
            body={"entity_id": entity})
     assert current_entity(admin, key)["state"] == "on"
-    expect("POST", path, 200, token=admin, body=config)
+    subprocess.run(["docker", "restart", CONTAINER], check=True,
+                   capture_output=True, timeout=60)
+    await_restart(admin)
+    loaded(admin, "rak_ha")
+    loaded(admin, "prizrak")
     await_entity(admin, key, present=True)
+    assert ownership("check")["result"]["owns"] is True
     assert ownership("revoke")["result"]["owns"] is False
     expect("DELETE", path, 200, token=admin)
     await_entity(admin, key, present=False)

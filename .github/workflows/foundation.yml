@@ -73,6 +73,10 @@ jobs:
         run: |
           docker cp research/foundation/test_scenario_ownership.py rak-ha-foundation-lab:/config/test_scenario_ownership.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_scenario_ownership.py
+      - name: Test native scenario authorization boundary
+        run: |
+          docker cp research/foundation/test_native_adapter.py rak-ha-foundation-lab:/config/test_native_adapter.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_native_adapter.py
       - name: Test native integration setup
         run: python research/foundation/test_foundation.py
       - name: Remove isolated container
