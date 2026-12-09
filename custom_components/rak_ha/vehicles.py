@@ -44,20 +44,15 @@ def discover(hass: HomeAssistant) -> dict[str, tuple[Binding, str]]:
             seen.add(device.id)
             if device.disabled_by is not None:
                 continue
-            # Include unloaded source entries when testing ambiguity.
-            source_entries = [
-                candidate
-                for candidate in device.config_entries
-                if (entry := hass.config_entries.async_get_entry(candidate))
-                and entry.domain == SOURCE_DOMAIN
-            ]
+            # HA 2026.12 assigns each concrete device to exactly one entry.
+            # Restored composite/ambiguous devices cannot bind a vehicle.
+            if device.is_composite_device or device.config_entry_id != entry_id:
+                continue
             identifiers = [
                 value for domain, value in device.identifiers
                 if domain == SOURCE_DOMAIN and value
             ]
-            if len(source_entries) != 1 or len(identifiers) != 1:
-                continue
-            if source_entries[0] != entry_id:
+            if len(identifiers) != 1:
                 continue
             binding = Binding(device.id, entry_id, identifiers[0])
             # Show the user's own device name only in the authenticated HA UI.

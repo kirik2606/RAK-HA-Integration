@@ -44,7 +44,7 @@
       },
       "confirm": {
         "title": "Confirm phone",
-        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later.",
+        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later. With HTTP, use only a trusted LAN: the QR and browser session themselves are not encrypted.",
         "data": {
           "qr": "QR code",
           "code": "Confirmation code"
@@ -102,7 +102,7 @@
       "no_phones": "No paired phones.",
       "phone_unavailable": "Phone unavailable.",
       "phone_saved": "Changes saved.",
-      "secure_admin_required": "Open HA through trusted HTTPS or directly on the local HA console to pair a phone.",
+      "secure_admin_required": "Open HA directly over HTTP on a trusted local network or over verified HTTPS. External and proxied plaintext HTTP are not supported.",
       "recovery_paused": "Recovery hold enabled.",
       "recovery_resumed": "Stores verified and recovery hold released.",
       "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure.",
