@@ -118,7 +118,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous", "recovery"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous", "recovery", "rotate_key"])
 
     async def async_step_recovery(self, user_input=None):
         if self._admin() is None:
@@ -152,6 +152,30 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
             step_id="recovery", errors=errors,
             data_schema=probatio.Schema({
                 probatio.Required("hold", default=gate.paused): selector.BooleanSelector(),
+                probatio.Required("confirm", default=False): selector.BooleanSelector(),
+            }))
+
+    async def async_step_rotate_key(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        if gate is None or not gate.paused:
+            return self.async_abort(reason="recovery_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            else:
+                try:
+                    await gate.async_rotate_key(self._runtime(), self._pairing())
+                    return self.async_abort(reason="key_rotated")
+                except RecoveryError:
+                    return self.async_abort(reason="recovery_unavailable")
+        return self.async_show_form(
+            step_id="rotate_key", errors=errors,
+            data_schema=probatio.Schema({
                 probatio.Required("confirm", default=False): selector.BooleanSelector(),
             }))
 

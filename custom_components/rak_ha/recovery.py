@@ -70,6 +70,23 @@ class RecoveryGate:
                 pass
             raise
 
+    async def async_rotate_key(self, security, pairing):
+        """Require a durable recovery hold; never resume automatically."""
+        async with self.lock:
+            if not self.initialized or not self.paused or security is None or not security.ready:
+                raise RecoveryError("Recovery hold required")
+            if self.hass.data.get("rak_ha.manual_command_busy"):
+                raise RecoveryError("Command in progress")
+            try:
+                await self.hass.async_add_executor_job(self._ensure_marker)
+                if pairing is not None:
+                    from .const import DOMAIN
+                    for entry in self.hass.config_entries.async_entries(DOMAIN):
+                        await pairing.cancel_entry(entry.entry_id)
+                await security.async_rotate_key()
+            except Exception:
+                raise RecoveryError("Server key rotation failed") from None
+
     async def async_resume(self, security, ledger, ownership):
         """Administrator has explicitly reviewed restored rights and limits."""
         from .security_store import read_envelope

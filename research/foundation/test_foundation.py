@@ -563,6 +563,51 @@ def test_known_restore_hold(admin, entry):
     print("PASS: known restore hold, fail closed across reload/restart, explicit admin review and verified resume", flush=True)
 
 
+def test_server_key_rotation(admin, entry):
+    """Actual HA admin flow, synthetic QR, no command or live car."""
+    assert menu(admin, entry, "rotate_key")["reason"] == "recovery_unavailable"
+    def new_qr():
+        pair = menu(admin, entry, "pair")
+        form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)
+        fields = {f["name"]: f for f in form["data_schema"]}
+        qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
+        return form, qr
+    form, old = new_qr()
+    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
+                    invitation_id=old["invitation_id"], invitation=old["invitation"],
+                    server_id=old["server_id"])
+    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
+    grant = menu(admin, entry, "native_management")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["reason"] == "native_management_granted"
+    hold = menu(admin, entry, "recovery")
+    assert submit(admin, hold, {"hold": True, "confirm": True}, OPTIONS)["reason"] == "recovery_paused"
+    rotation = menu(admin, entry, "rotate_key")
+    denied = submit(admin, rotation, {"confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    assert submit(admin, denied, {"confirm": True}, OPTIONS)["reason"] == "key_rotated"
+    assert menu(admin, entry, "phones")["reason"] == "no_phones"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']; "
+        "print(not d['native_grants'] and all(c['revoked'] for c in d['clients'].values()))"
+    ) == "True"
+    hold = menu(admin, entry, "recovery")
+    assert submit(admin, hold, {"hold": False, "confirm": True}, OPTIONS)["reason"] == "recovery_resumed"
+    form, new = new_qr()
+    assert new["server_id"] == old["server_id"]
+    assert new["server_public_key"] != old["server_public_key"]
+    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
+                    invitation_id=new["invitation_id"], invitation=new["invitation"],
+                    server_id=new["server_id"])
+    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
+    phones = menu(admin, entry, "phones")
+    choices = next(f for f in phones["data_schema"] if f["name"] == "client")["selector"]["select"]["options"]
+    assert len(choices) == 1
+    phone = submit(admin, phones, {"client": choices[0]["value"]}, OPTIONS)
+    assert submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, OPTIONS)["reason"] == "phone_saved"
+    print("PASS: server key rotation, global revocation, stable identity and new QR pairing", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -608,7 +653,7 @@ def main():
     assert not any(s["entity_id"].startswith("rak_ha.") for s in states)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"] == {
-        "stage": "development_read_api", "binding_available": True, "pairing_available": True,
+        "stage": "api_v1", "binding_available": True, "pairing_available": True,
         "api_available": True, "commands_available": False, "scenarios_available": False,
     }
     # Separate persistent admin permission. It does not enable command
@@ -641,6 +686,7 @@ def main():
     test_native_autonomous_stop(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
     test_known_restore_hold(admin, entry)
+    test_server_key_rotation(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)

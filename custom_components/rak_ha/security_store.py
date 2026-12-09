@@ -274,6 +274,21 @@ class SecurityStore:
             validate(data)
             await self._commit(data)
 
+    async def async_rotate_key(self):
+        """Trusted recovery operation: preserve identity and revoke all clients."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            data = deepcopy(self._data)
+            key = ec.generate_private_key(ec.SECP256R1())
+            data["private_key"] = key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption()).decode("ascii")
+            for client in data["clients"].values():
+                client["revoked"] = True
+            data["native_grants"] = {}
+            await self._commit(data)
+
     async def async_change_permissions(self, client_id, entry_id, permissions):
         """Internal administrator operation. Revoked clients cannot be restored."""
         async with self.lock:

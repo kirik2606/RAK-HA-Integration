@@ -31,7 +31,8 @@
           "phones": "Manage phones",
           "native_management": "Scenario management permission",
           "autonomous": "Autonomous scenarios",
-          "recovery": "Backup recovery"
+          "recovery": "Backup recovery",
+          "rotate_key": "Rotate server key"
         }
       },
       "addresses": {
@@ -96,6 +97,13 @@
           "hold": "Enable hold (off to resume)",
           "confirm": "Confirm action; when resuming, records have been reviewed"
         }
+      },
+      "rotate_key": {
+        "title": "Rotate server key",
+        "description": "Requires recovery hold. Revokes all phones and scenario management grants while preserving scenarios, journal and limits. Hold remains active; after review, pair again with a new QR and new phone key.",
+        "data": {
+          "confirm": "Confirm global phone revocation and key rotation"
+        }
       }
     },
     "error": {
@@ -118,7 +126,8 @@
       "native_management_unavailable": "Native local HTTP transport or administrator session unavailable.",
       "recovery_paused": "Recovery hold enabled.",
       "recovery_resumed": "Stores verified and recovery hold released.",
-      "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure."
+      "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure.",
+      "key_rotated": "Key rotated. Recovery hold remains active."
     }
   },
   "selector": {
