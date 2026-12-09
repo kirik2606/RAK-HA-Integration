@@ -8,7 +8,9 @@ from uuid import uuid4
 from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety, automatic_motion_reason, automatic_source_reason
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from custom_components.rak_ha.guarded_action import native_trigger_matches, run_native_start
+from custom_components.rak_ha.guarded_action import native_trigger_matches, plain_native_config, run_native_start
+from custom_components.rak_ha.native_scenarios import action_matches
+from homeassistant.util.yaml.loader import parse_yaml
 from custom_components.rak_ha.execution import ExecutionLedger, ExecutionError, vehicle_scope
 from custom_components.rak_ha.scenarios import InvalidScenario, validate_scenario, conditions_met
 
@@ -133,6 +135,34 @@ class Commands(IsolatedAsyncioTestCase):
                 {"action": "start", "trigger": {"type": "time"}}, lambda: ("vehicle_moving", None))
         hass.services.async_call.assert_not_awaited()
         self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "blocked")
+
+    async def test_loaded_yaml_normalizes_without_relaxing_ownership(self):
+        identifier = str(uuid4())
+        config = parse_yaml(f"""
+id: rak_ha_{identifier}
+alias: Synthetic automation
+triggers:
+  - trigger: time
+    at: "08:00:00"
+    weekday: [mon]
+conditions: []
+actions:
+  - action: rak_ha.execute_scenario
+    data:
+      scenario_id: {identifier}
+      operation: start
+mode: single
+""")
+        plain = plain_native_config(config)
+        self.assertIs(type(plain), dict)
+        self.assertIs(type(plain["actions"]), list)
+        self.assertIs(type(plain["actions"][0]), dict)
+        self.assertTrue(action_matches(plain, identifier))
+        self.assertFalse(action_matches(plain, str(uuid4())))
+        plain["actions"][0]["data"]["extra"] = True
+        self.assertFalse(action_matches(plain, identifier))
+        self.assertIsNone(plain_native_config({"a": {1: "not a string key"}}))
+        self.assertIsNone(plain_native_config({"a": float("nan")}))
 
     async def test_native_trace_denies_forced_run(self):
         entity = "automation.synthetic"
