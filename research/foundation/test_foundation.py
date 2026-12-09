@@ -313,8 +313,8 @@ def main():
     assert not any(s["entity_id"].startswith("rak_ha.") for s in states)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"] == {
-        "stage": "foundation", "binding_available": True, "pairing_available": False,
-        "api_available": False, "commands_available": False, "scenarios_available": False,
+        "stage": "development_read_api", "binding_available": True, "pairing_available": True,
+        "api_available": True, "commands_available": False, "scenarios_available": False,
     }
     test_security_store(admin, entry)
     test_compiled_native(admin, ordinary)
@@ -325,14 +325,15 @@ def main():
     print("PASS: persisted execution journal and limits after reload", flush=True)
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
-    expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)
+    expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
+    expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False
     assert loaded(admin, "rak_ha")[0]["entry_id"] == entry
     test_corrupt_store(admin, entry)
     expect("DELETE", ENTRIES + "/" + entry, 200, token=admin)
-    print("PASS: native config and options flow, authorization, duplicate denial, reload, no endpoints, redacted diagnostic, missing source and removal", flush=True)
+    print("PASS: native config and options flow, authorization, duplicate denial, reload, limited endpoint, redacted diagnostic, missing source and removal", flush=True)
 
 
 if __name__ == "__main__":

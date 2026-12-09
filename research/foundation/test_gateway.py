@@ -15,6 +15,7 @@ from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 URL = "ws://127.0.0.1:8123/api/rak_ha_lab/v1/connect"
+PRODUCTION_URL = "ws://127.0.0.1:8123/api/rak_ha/v1/connect"
 
 
 def b64(data):
@@ -75,7 +76,7 @@ class LabClient:
 
 
 @contextmanager
-def channel(certificate, qr):
+def channel(certificate, qr, url=URL):
     # The additional certificate comes from a lab-only admin command, not the
     # network unauthenticated route. Confirm the QR SPKI before sending secrets.
     from cryptography import x509
@@ -84,7 +85,7 @@ def channel(certificate, qr):
     public = cert.public_key().public_bytes(serialization.Encoding.DER,
                                            serialization.PublicFormat.SubjectPublicKeyInfo)
     assert b64(public) == qr["server_public_key"]
-    with connect(URL, proxy=None, compression=None, max_size=65536,
+    with connect(url, proxy=None, compression=None, max_size=65536,
                  open_timeout=10, close_timeout=1) as ws:
         yield LabClient(ws, certificate)
 
@@ -136,7 +137,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     # JVM client gets only the public key from the QR, never the additional
     # certificate used by the Python fixture. No invitation secret is sent.
     result = subprocess.run(["java", str(Path(__file__).resolve().parents[1] / "lab" / "TlsLabClient.java"),
-                             URL, qr["server_public_key"], "probe"],
+                             PRODUCTION_URL, qr["server_public_key"], "probe"],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert "QR SPKI handshake and HA framed probe OK" in result.stdout
@@ -152,7 +153,8 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         challenge = c.call("auth.challenge", client_id=client)["result"]
         return c.call("auth.prove", signature=sign(["RAK-HA-auth-lab-v1",
             challenge["server_id"], client, challenge["connection_id"], challenge["nonce"]]))
-    with channel(certificate, qr) as c:
+    with channel(certificate, qr, PRODUCTION_URL) as c:
+        assert c.call("server.info")["result"] == {"api_version": 1, "server_id": qr["server_id"]}
         assert not c.call("vehicle.state")["ok"]
         begin = c.call("pair.begin", invitation_id=qr["invitation_id"],
                        invitation=qr["invitation"], public_key=b64(public))["result"]
@@ -163,6 +165,13 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not login(c, client)["ok"]
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
+    with channel(certificate, qr, PRODUCTION_URL) as c:
+        assert login(c, client)["ok"]
+        assert c.call("vehicle.state")["result"]["fields"]["speed"]["value"] == expected_speed
+        assert not c.call("scenario.list")["ok"]
+        assert not c.call("vehicle.location")["ok"]
+        assert c.call("session.close")["ok"]
+    print("PASS: actual component endpoint pair/auth/read and scope checks", flush=True)
     with channel(certificate, qr) as c:
         assert login(c, client)["ok"]
         assert c.call("capabilities")["result"]["permissions"] == ["vehicle.read"]
@@ -301,6 +310,6 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
             assert not c.call("vehicle.events")["ok"]
         except (ConnectionClosed, EOFError, ssl.SSLError):
             pass  # The server may close a connection during a permissions write.
-    with channel(certificate, qr) as c:
+    with channel(certificate, qr, PRODUCTION_URL) as c:
         assert not login(c, client)["ok"]
     print("PASS: actual HA route, QR proof, administrator approval, reconnect and revocation", flush=True)

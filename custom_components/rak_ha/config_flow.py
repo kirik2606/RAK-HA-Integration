@@ -1,6 +1,7 @@
 """Native setup and administrator-only options; no mobile route yet."""
 import probatio
 
+from hass_nabucasa import remote
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from homeassistant.helpers.http import current_request
@@ -11,6 +12,7 @@ from .qr_form import invitation_schema
 from .security_store import PERMISSIONS, SecurityStorageError
 
 from .addresses import valid_address
+from .network_policy import trusted_admin_context
 from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN
 from .vehicles import discover
 
@@ -87,6 +89,10 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
         user = request.get("hass_user") if request is not None else None
         return user if user is not None and user.is_admin and user.is_active else None
 
+    def _trusted_admin(self):
+        return trusted_admin_context(current_request.get(), self.hass.http.trusted_proxies,
+                                     cloud=remote.is_cloud_request.get())
+
     def _runtime(self):
         return self.hass.data.get(SECURITY_RUNTIME)
 
@@ -138,6 +144,8 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
         admin = self._admin()
         if admin is None:
             return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
         if not self._available() or self._pairing() is None:
             return self.async_abort(reason="security_unavailable")
         errors = {}
@@ -168,6 +176,8 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
         admin = self._admin()
         if admin is None or admin.id != getattr(self, "_pair_admin", None):
             return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
         if not self._available() or self._pairing() is None:
             return self.async_abort(reason="security_unavailable")
         invitation = self._invitation

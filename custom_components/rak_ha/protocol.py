@@ -25,6 +25,7 @@ MAX_REQUESTS = 64
 MAX_AUTH_ATTEMPTS = 6
 
 _OPERATIONS = {
+    "server.info": set(),
     "pair.begin": {"invitation_id", "invitation", "public_key"},
     "pair.prove": {"invitation_id", "signature"},
     "auth.challenge": {"client_id"},
@@ -151,7 +152,9 @@ class Protocol:
             raise ProtocolError("Request ID must increase")
         self.last_id = rid
         try:
-            if op == "pair.begin":
+            if op == "server.info":
+                result = {"api_version": 1, "server_id": self.store.identity()[0]}
+            elif op == "pair.begin":
                 self._count_attempt()
                 if self.invitation_id is not None:
                     raise ProtocolError("One pairing per connection")
@@ -267,7 +270,7 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None, generation=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
     protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection, generation)
     try:

@@ -1,8 +1,7 @@
-"""Candidate HA HTTP view. NOT registered by the production integration.
+"""Limited authenticated gateway on the existing HA HTTP listener.
 
-Only the isolated CI fixture registers a subclass at a laboratory URL.
-Direct local HTTP and verified HA HTTPS proxy admission are tested
-separately; Android pinning and production registration are release blockers. No HA authentication credentials cross this view.
+Scenario mutations and vehicle command transmission are not enabled.
+No HA authentication credentials cross this view. Not a released API.
 """
 import asyncio
 from collections import Counter, deque
@@ -59,7 +58,7 @@ class Admission:
 
 
 class GatewayView(HomeAssistantView):
-    """No registration side effect; experimental limited route."""
+    """Scoped inner TLS endpoint; no general HA proxy."""
 
     url = "/api/rak_ha/v1/connect"
     name = "api:rak_ha:connect"

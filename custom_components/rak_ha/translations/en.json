@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Select a vehicle",
-        "description": "Select an existing vehicle and enter addresses. Pairing is not available in this development stage.",
+        "description": "Select an existing vehicle and enter addresses. Secure pairing and telemetry reads are available; control is not yet available.",
         "data": {
           "vehicle": "Vehicle",
           "local_url": "Local Home Assistant address",
@@ -33,7 +33,7 @@
       },
       "addresses": {
         "title": "Connection addresses",
-        "description": "Only the addresses are saved. No connection is established yet.",
+        "description": "Addresses are stored independently. The phone must verify server identity before connecting.",
         "data": {
           "local_url": "Local Home Assistant address",
           "external_url": "External HTTPS address (optional)"
@@ -41,7 +41,7 @@
       },
       "pair": {
         "title": "Pair a phone",
-        "description": "Grant only necessary permissions. Use a trusted administrator interface; HTTP on an untrusted network can allow QR substitution. The mobile route is not enabled yet.",
+        "description": "Grant only necessary permissions. QR creation and phone approval require HTTPS or the local HA console. The phone's local HTTP connection uses inner TLS.",
         "data": {
           "permissions": "Permissions",
           "trusted": "I confirm this is a trusted connection"
@@ -84,7 +84,8 @@
       "pairing_complete": "Phone paired.",
       "no_phones": "No paired phones.",
       "phone_unavailable": "Phone unavailable.",
-      "phone_saved": "Changes saved."
+      "phone_saved": "Changes saved.",
+      "secure_admin_required": "Open HA through trusted HTTPS or directly on the local HA console to pair a phone."
     }
   },
   "selector": {

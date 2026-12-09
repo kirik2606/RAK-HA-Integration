@@ -1,4 +1,4 @@
-"""Development foundation: persistent security state, no external API."""
+"""Development build: persistent security and limited authenticated read API."""
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
@@ -15,6 +15,7 @@ PAIRING_RUNTIME = "rak_ha.pairing_runtime"
 EXECUTION_RUNTIME = "rak_ha.execution_runtime"
 SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
 SCENARIO_OBSERVER = "rak_ha.scenario_observer"
+GATEWAY_RUNTIME = "rak_ha.gateway_runtime"
 
 
 def active_binding(hass, entry_id):
@@ -65,6 +66,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .guarded_action import SERVICE, register_guarded_action
     if not hass.services.has_service(DOMAIN, SERVICE):
         register_guarded_action(hass)
+    # HA owns the HTTP listener and its existing port. A registered view
+    # persists for the HA process and returns unavailable without live entries.
+    if GATEWAY_RUNTIME not in hass.data:
+        from .gateway import GatewayView
+        gateway = GatewayView(hass)
+        hass.http.register_view(gateway)
+        hass.data[GATEWAY_RUNTIME] = gateway
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = object()
     return True
 

@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from homeassistant.components.http.forwarded import async_setup_forwarded
 
-from custom_components.rak_ha.network_policy import network_peer
+from custom_components.rak_ha.network_policy import network_peer, trusted_admin_context
 from custom_components.rak_ha.security_store import generate
 from custom_components.rak_ha.transport import Tunnel, TransportError, WS_MAX_MSG_SIZE, server_context
 
@@ -168,6 +168,30 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
             await self.client.ws_connect(self.plain_proxy)
         self.assertEqual(error.exception.status, 403)
         self.assertEqual(self.peers, [])
+
+    async def test_admin_context_is_not_phone_http_policy(self):
+        from unittest.mock import Mock
+        from multidict import CIMultiDict
+        req = Mock()
+        req.headers = CIMultiDict()
+        req.scheme = "http"
+        req.remote = "192.168.1.7"
+        req.transport.get_extra_info.side_effect = lambda name: (
+            ("192.168.1.7", 1234) if name == "peername" else None)
+        self.assertEqual(network_peer(req, []), "192.168.1.7")
+        self.assertFalse(trusted_admin_context(req, []))
+        req.remote = "127.0.0.2"
+        req.transport.get_extra_info.side_effect = lambda name: (
+            ("127.0.0.2", 1234) if name == "peername" else None)
+        self.assertTrue(trusted_admin_context(req, []))
+        req.scheme = "https"
+        req.remote = "203.0.113.10"
+        req.headers = CIMultiDict({"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https"})
+        req.transport.get_extra_info.side_effect = lambda name: (
+            ("127.0.0.1", 1234) if name == "peername" else None)
+        self.assertTrue(trusted_admin_context(req, TRUSTED))
+        self.assertFalse(trusted_admin_context(req, []))
+        self.assertFalse(trusted_admin_context(req, TRUSTED, cloud=True))
 
     async def test_independent_outer_and_inner_trust(self):
         with self.assertRaises(ClientConnectorCertificateError):

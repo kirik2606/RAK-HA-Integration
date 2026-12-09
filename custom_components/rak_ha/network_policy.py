@@ -62,3 +62,17 @@ def network_peer(request, trusted_proxies, *, cloud=False):
     if request.scheme == "http" and request.transport.get_extra_info("ssl_object") is None:
         return local_peer(str(client))
     return None
+
+
+def trusted_admin_context(request, trusted_proxies, *, cloud=False):
+    """Initial QR trust: validated HTTPS or direct local console only.
+
+    Plain LAN HTTP may carry the phone's inner TLS, but not the initial QR.
+    """
+    if request is None:
+        return False
+    peer = network_peer(request, trusted_proxies, cloud=cloud)
+    if peer is None:
+        return False
+    return request.scheme == "https" or (
+        request.scheme == "http" and address(peer).is_loopback)
