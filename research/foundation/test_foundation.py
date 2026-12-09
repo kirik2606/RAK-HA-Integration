@@ -351,6 +351,70 @@ def test_compiled_native(admin, ordinary):
     print("PASS: compiled native HA config, disabled creation, native enable, initial_state reload behavior and delete", flush=True)
 
 
+def test_native_autonomous_start(admin, entry, label):
+    """Real HA numeric-state trigger, synthetic button only. No forced run."""
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile")["result"]
+    key = compiled["id"]
+    path = "/api/config/automation/config/" + key
+    rpm = "sensor." + label.replace("-", "_") + "_rpm"
+    speed = "sensor." + label.replace("-", "_") + "_speed"
+    def set_sensor(entity, value, unit):
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": str(value), "attributes": {"unit_of_measurement": unit}})
+    set_sensor(rpm, 20, "RPM")
+    set_sensor(speed, 1, "km/h")
+    compiled["triggers"] = [{"trigger": "numeric_state", "entity_id": rpm, "below": 1}]
+    compiled["conditions"] = []
+    expect("POST", path, 200, token=admin, body=compiled)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert ws_call(admin, type="rak_ha_foundation_lab/ownership", operation="ack", config=saved)["result"]["owns"]
+    entity = current_entity(admin, key)["entity_id"]
+    expect("POST", "/api/services/automation/turn_on", 200, token=admin, body={"entity_id": entity})
+    initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+    # An admin direct call is not a native trigger, even with matching UUID.
+    expect("POST", "/api/services/rak_ha/execute_scenario", (400, 500), token=admin,
+           body={"scenario_id": key.removeprefix("rak_ha_"), "operation": "start"})
+    def status():
+        return container_python(
+            "from pathlib import Path; import json; "
+            "d=json.loads(Path('/config/.storage/rak_ha.execution').read_bytes())['data']; "
+            "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
+            "if r.get('scenario_id')==" + repr(key.removeprefix("rak_ha_")) + "))")
+    def await_status(expected):
+        for _ in range(40):
+            if status() == expected:
+                return
+            time.sleep(0.25)
+        raise AssertionError("Native action did not produce expected journal outcome")
+    # Real HA trigger fires while moving and is independently vetoed.
+    set_sensor(rpm, 0, "RPM")
+    await_status("blocked")
+    assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == initial
+    # Native trigger fires again while reported stopped. The real source
+    # button is a disposable synthetic counter, never a vehicle.
+    set_sensor(speed, 0, "km/h")
+    set_sensor(rpm, 20, "RPM")
+    set_sensor(rpm, 0, "RPM")
+    await_status("blocked,sent")
+    result = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+    expected = dict(initial)
+    name = label + ":autolaunch_on"
+    expected[name] = expected.get(name, 0) + 1
+    assert result == expected
+    set_sensor(rpm, 20, "RPM")
+    set_sensor(rpm, 0, "RPM")
+    await_status("blocked,sent,blocked")
+    assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == expected
+    expect("DELETE", path, 200, token=admin)
+    await_entity(admin, key, present=False)
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    print("PASS: actual native HA trigger, moving veto, reported zero, one synthetic start, durable limit", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -425,6 +489,7 @@ def main():
     print("PASS: persisted execution journal and limits after reload", flush=True)
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
+    test_native_autonomous_start(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)

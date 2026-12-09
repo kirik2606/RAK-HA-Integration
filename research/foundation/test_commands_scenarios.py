@@ -5,8 +5,10 @@ from unittest import IsolatedAsyncioTestCase, TestCase, main
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety, automatic_motion_reason
+from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety, automatic_motion_reason, automatic_source_reason
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from custom_components.rak_ha.guarded_action import native_trigger_matches, run_native_start
 from custom_components.rak_ha.execution import ExecutionLedger, ExecutionError, vehicle_scope
 from custom_components.rak_ha.scenarios import InvalidScenario, validate_scenario, conditions_met
 
@@ -89,20 +91,58 @@ class Commands(IsolatedAsyncioTestCase):
         self.sender.assert_awaited_once()
 
     async def test_automatic_motion_interlock(self):
-        now = datetime.now(timezone.utc)
-        reading = {"value": 0, "quality": "valid", "vehicle_measured_at": now.isoformat()}
+        reading = {"value": 0, "quality": "unverified", "vehicle_measured_at": None}
         def reason(**changes):
-            return automatic_motion_reason({"fields": {"speed": {**reading, **changes}}}, now=now)
+            return automatic_motion_reason({"fields": {"speed": {**reading, **changes}}})
         self.assertIsNone(reason())
         self.assertEqual(reason(value=0.1), "vehicle_moving")
         self.assertEqual(reason(value=42, quality="unverified"), "vehicle_moving")
         self.assertEqual(reason(value=None), "motion_unknown")
         self.assertEqual(reason(value=float("nan")), "motion_unknown")
-        self.assertEqual(reason(quality="unverified"), "motion_unverified")
-        self.assertEqual(reason(vehicle_measured_at=(now-timedelta(seconds=31)).isoformat()), "motion_stale")
-        self.assertEqual(reason(vehicle_measured_at=(now+timedelta(seconds=1)).isoformat()), "motion_stale")
-        for action in ("start", "stop"):
-            self.assertFalse(current_source_safety({"fields": {"speed": reading}}, action, automatic=True))
+        self.assertEqual(reason(quality="unknown"), "motion_unknown")
+        fields = {"speed": reading, "rpm": {"value": 0, "quality": "unverified"},
+                  "ignition": {"value": False, "quality": "unverified"},
+                  "connection": {"value": True, "quality": "unverified"}}
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "start"))
+        self.assertEqual(automatic_source_reason({"fields": fields}, "stop"), "remote_start_context_unavailable")
+        fields["connection"]["value"] = False
+        self.assertEqual(automatic_source_reason({"fields": fields}, "start"), "connection_unavailable")
+
+    async def test_native_dispatch_reserves_and_rechecks(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
+        identifier = str(uuid4())
+        spec = {"action": "start", "trigger": {"type": "time"}}
+        await run_native_start(hass, self.ledger, self.scope, identifier, spec,
+                               lambda: (None, "button.synthetic"))
+        hass.services.async_call.assert_awaited_once_with("button", "press",
+            {"entity_id": "button.synthetic"}, blocking=True)
+        self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "sent")
+        # A second native action cannot bypass the persisted shared limit.
+        with self.assertRaises(Exception):
+            await run_native_start(hass, self.ledger, self.scope, identifier, spec,
+                                   lambda: (None, "button.synthetic"))
+        hass.services.async_call.assert_awaited_once()
+        self.assertEqual(self.ledger.journal(self.scope)[-1]["status"], "blocked")
+
+    async def test_native_movement_blocks_without_reservation(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
+        with self.assertRaises(Exception):
+            await run_native_start(hass, self.ledger, self.scope, str(uuid4()),
+                {"action": "start", "trigger": {"type": "time"}}, lambda: ("vehicle_moving", None))
+        hass.services.async_call.assert_not_awaited()
+        self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "blocked")
+
+    async def test_native_trace_denies_forced_run(self):
+        entity = "automation.synthetic"
+        spec = {"trigger": {"type": "time"}}
+        def trace(platform):
+            return {"trigger/0": [SimpleNamespace(as_dict=lambda: {
+                "changed_variables": {"this": {"entity_id": entity}, "trigger": {"platform": platform}}})]}
+        self.assertTrue(native_trigger_matches(trace("time"), entity, spec, lambda field: None))
+        self.assertFalse(native_trigger_matches(trace(None), entity, spec, lambda field: None))
+        self.assertFalse(native_trigger_matches(None, entity, spec, lambda field: None))
 
     async def test_source_never_claims_safety(self):
         snapshot = {"speed": 0, "rpm": 0, "ignition": False}

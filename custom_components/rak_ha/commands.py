@@ -1,10 +1,4 @@
-"""Internal command executor candidate; no registered HA service or route.
-
-All inputs originate from trusted server-side code. There is deliberately no
-real button sender and no automatic execution path. The sender injected by
-CI is a synthetic coroutine. Manual policy is deny-by-default until the
-existing client semantics and reliable source evidence are verified.
-"""
+"""Manual command executor and mandatory autonomous command boundary."""
 import asyncio
 from dataclasses import dataclass
 from time import monotonic
@@ -91,12 +85,12 @@ class CommandExecutor:
             self.busy.discard(scope)
 
 
-def automatic_motion_reason(snapshot, *, now=None, max_age=30):
-    """Mandatory independent movement interlock; never accepts a phone flag.
+def automatic_motion_reason(snapshot):
+    """Use the source's available speed; do not claim physical freshness.
 
-    The 30-second ceiling is a conservative internal test parameter, not
-    a claim that the current source provides physical measurement timestamps.
-    Any positive speed is a veto, even if the reading is unverified.
+    A missing/invalid reading is never zero. The owner explicitly chose
+    not to require a per-field physical timestamp from the existing HA
+    source. This is a best-effort movement veto, not proof of parking.
     """
     fields = snapshot.get("fields", {}) if isinstance(snapshot, dict) else {}
     speed = fields.get("speed")
@@ -107,24 +101,41 @@ def automatic_motion_reason(snapshot, *, now=None, max_age=30):
         return "motion_unknown"
     if value > 0:
         return "vehicle_moving"
-    if speed.get("quality") != "valid":
-        return "motion_unverified"
-    try:
-        measured = datetime.fromisoformat(speed["vehicle_measured_at"])
-        if measured.utcoffset() is None:
-            return "motion_unverified"
-        age = ((now or datetime.now(timezone.utc)) - measured).total_seconds()
-        if not 0 <= age <= max_age:
-            return "motion_stale"
-    except (ValueError, TypeError, KeyError, OverflowError):
-        return "motion_unverified"
+    if speed.get("quality") not in ("valid", "unverified"):
+        return "motion_unknown"
     return None
 
 
+def automatic_source_reason(snapshot, action):
+    reason = automatic_motion_reason(snapshot)
+    if reason is not None:
+        return reason
+    fields = snapshot["fields"]
+
+    def reported(key):
+        row = fields.get(key)
+        if isinstance(row, dict) and row.get("quality") in ("valid", "unverified"):
+            return row.get("value")
+        return None
+
+    if reported("connection") is not True:
+        return "connection_unavailable"
+    rpm, ignition = reported("rpm"), reported("ignition")
+    if type(rpm) not in (int, float) or not isfinite(rpm) or rpm < 0 or type(ignition) is not bool:
+        return "engine_state_unknown"
+    if action == "start":
+        if rpm != 0 or ignition:
+            return "engine_already_on"
+        # This is the explicitly configured remote-start command, not a
+        # declaration that the car is parked in a safe environment.
+        return None
+    if action == "stop":
+        # The current upstream source exposes ignition, not whether the
+        # running engine has been handed over to the driver. Do not infer
+        # remote-start mode from engine running or a previous sent command.
+        return "remote_start_context_unavailable"
+    return "unsupported_action"
+
+
 def current_source_safety(snapshot, action, *, automatic=False):
-    """A stopped vehicle is necessary, but not proof of safe autonomous context."""
-    if automatic and action in ("start", "stop") and automatic_motion_reason(snapshot) is not None:
-        return False
-    # Current source does not establish physical freshness or remote-start
-    # handover. The separate explicit manual pathway does not call this gate.
-    return False
+    return automatic and automatic_source_reason(snapshot, action) is None

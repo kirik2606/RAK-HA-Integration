@@ -1,20 +1,21 @@
-"""Single native HA action boundary; Home Assistant owns all scheduling.
+"""One guarded action called by native HA automations; no scheduler."""
+import asyncio
+from copy import deepcopy
+from math import isfinite
 
-The loaded automation, not a second stored definition, is the source of
-truth. An administrative grant is necessary but never substitutes for
-vehicle evidence. Direct calls and forced automation triggers cannot
-currently establish trustworthy trigger and vehicle evidence.
-"""
 import probatio
 
 from homeassistant.components.automation.const import DATA_COMPONENT
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.trace import trace_get
 
-from .const import DOMAIN, CONF_AUTONOMOUS_ALLOWED
+from .const import DOMAIN, CONF_AUTONOMOUS_ALLOWED, CONF_SOURCE_ID
 from .security_store import canonical_uuid
-from .commands import automatic_motion_reason
+from .commands import automatic_source_reason
+from .execution import ExecutionError, LimitDenied, vehicle_scope
+from .source_commands import resolve_command
 from .native_scenarios import native_id, native_entity, logical_spec
 from .scenarios import InvalidScenario
 from .telemetry import Telemetry, TelemetryUnavailable
@@ -39,7 +40,87 @@ def native_definition(hass, identifier):
             or entity is None or entity.unique_id != key):
         return None
     config = entity.raw_config
-    return config if type(config) is dict else None
+    return (entity_id, config) if type(config) is dict else None
+
+
+def native_trigger_matches(trace, entity_id, spec, resolver):
+    """Only HA's active trigger trace, never a caller-provided trigger flag.
+
+    HA handles time, conditions and dwell. A forced automation.trigger has
+    platform=None, and an unavailable/unknown state is not a transition.
+    """
+    try:
+        if not isinstance(trace, dict):
+            return False
+        elements = trace.get("trigger/0", [])
+        if len(elements) != 1:
+            return False
+        variables = elements[0].as_dict()["changed_variables"]
+        trigger = variables["trigger"]
+        if variables["this"]["entity_id"] != entity_id:
+            return False
+        rule = spec["trigger"]
+        kind = rule["type"]
+        platform = trigger["platform"]
+        if kind in ("time", "interval"):
+            return platform == "time"
+        if trigger.get("entity_id") != resolver(rule["field"]):
+            return False
+        old, new = trigger["from_state"], trigger["to_state"]
+        if old is None or new is None or old.entity_id != new.entity_id or old.entity_id != trigger["entity_id"]:
+            return False
+        if kind == "transition":
+            return (platform == "state" and old.state == ("on" if rule["from"] else "off")
+                    and new.state == ("on" if rule["to"] else "off"))
+        if kind == "threshold" and platform == "numeric_state":
+            before, after = float(old.state), float(new.state)
+            if not isfinite(before) or not isfinite(after):
+                return False
+            bound = rule["value"]
+            return before <= bound < after if rule["direction"] == "above" else before >= bound > after
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, InvalidScenario):
+        pass
+    return False
+
+
+async def run_native_start(hass, ledger, scope, identifier, spec, check):
+    """One HA service call, durable reservation, shared manual/auto exclusion.
+
+    check() returns (reason, entity_id) after validating the live binding,
+    native configuration, independent permission and movement.
+    """
+    busy = hass.data.setdefault("rak_ha.manual_command_busy", set())
+    if scope in busy:
+        raise HomeAssistantError("RAK HA execution blocked: busy")
+    busy.add(scope)
+    try:
+        reason, target = check()
+        if reason is not None:
+            await ledger.async_record_blocked(scope, spec["action"], "automatic", scenario_id=identifier)
+            raise HomeAssistantError("RAK HA execution blocked: " + reason)
+        if spec["action"] != "start":
+            raise HomeAssistantError("RAK HA execution blocked: unsupported automatic operation")
+        trigger = spec["trigger"] if spec["trigger"]["type"] == "interval" else None
+        try:
+            attempt = await ledger.async_reserve_auto_start(scope, scenario_id=identifier, trigger=trigger)
+        except LimitDenied:
+            await ledger.async_record_blocked(scope, "start", "automatic", scenario_id=identifier)
+            raise HomeAssistantError("RAK HA execution blocked: start limit") from None
+        reason, current_target = check()
+        if reason is not None or current_target != target:
+            await ledger.async_finish(scope, attempt, "blocked")
+            raise HomeAssistantError("RAK HA execution blocked: changed state")
+        try:
+            async with asyncio.timeout(10):
+                await hass.services.async_call("button", "press", {"entity_id": target}, blocking=True)
+        except Exception:
+            # Unknown was persisted before transmission. Never repeat.
+            raise HomeAssistantError("RAK HA command outcome unknown") from None
+        await ledger.async_finish(scope, attempt, "sent")
+    except ExecutionError:
+        raise HomeAssistantError("RAK HA execution ledger unavailable") from None
+    finally:
+        busy.discard(scope)
 
 
 def register_guarded_action(hass):
@@ -48,11 +129,15 @@ def register_guarded_action(hass):
             identifier = canonical_uuid(call.data["scenario_id"])
         except (ValueError, TypeError):
             raise HomeAssistantError("RAK HA scenario unavailable") from None
-        from . import SCENARIO_RUNTIME, active_binding
+        from . import SCENARIO_RUNTIME, EXECUTION_RUNTIME, active_binding, binding_generation
         ownership = hass.data.get(SCENARIO_RUNTIME)
-        if ownership is None or not ownership.ready:
+        ledger = hass.data.get(EXECUTION_RUNTIME)
+        if ownership is None or not ownership.ready or ledger is None or not ledger.ready:
             raise HomeAssistantError("RAK HA scenario unavailable")
-        config = native_definition(hass, identifier)
+        loaded = native_definition(hass, identifier)
+        if loaded is None:
+            raise HomeAssistantError("RAK HA scenario unavailable")
+        entity_id, config = loaded
         for entry in hass.config_entries.async_entries(DOMAIN):
             if not active_binding(hass, entry.entry_id):
                 continue
@@ -61,22 +146,43 @@ def register_guarded_action(hass):
                 continue
             if entry.options.get(CONF_AUTONOMOUS_ALLOWED) is not True:
                 raise HomeAssistantError("RAK HA execution blocked: autonomous permission not granted")
+            resolver = lambda field: native_entity(hass, binding, field)
             try:
-                spec = logical_spec(config, identifier, lambda field: native_entity(hass, binding, field))
+                spec = logical_spec(config, identifier, resolver)
             except InvalidScenario:
                 raise HomeAssistantError("RAK HA execution blocked: unsupported native configuration") from None
             if spec["action"] != call.data["operation"]:
                 raise HomeAssistantError("RAK HA execution blocked: operation mismatch")
-            try:
-                snapshot = Telemetry(hass).snapshot(entry.entry_id)
-            except TelemetryUnavailable:
-                raise HomeAssistantError("RAK HA execution blocked: motion unknown") from None
-            reason = automatic_motion_reason(snapshot)
-            if reason is not None:
-                raise HomeAssistantError("RAK HA execution blocked: " + reason)
-            # Do not infer a real native trigger or safe remote-start context
-            # from an arbitrary service call. No command until established.
-            raise HomeAssistantError("RAK HA execution blocked: source and trigger evidence not verified")
+            if not native_trigger_matches(trace_get(clear=False), entity_id, spec, resolver):
+                raise HomeAssistantError("RAK HA execution blocked: native trigger required")
+            generation = binding_generation(hass, entry.entry_id)
+            expected_config = deepcopy(config)
+            scope = vehicle_scope(entry.data[CONF_SOURCE_ID])
+
+            def check():
+                current = hass.config_entries.async_get_entry(entry.entry_id)
+                if (current is None or generation is None or binding_generation(hass, entry.entry_id) is not generation
+                        or current.options.get(CONF_AUTONOMOUS_ALLOWED) is not True
+                        or hass.data.get(SCENARIO_RUNTIME) is not ownership
+                        or hass.data.get(EXECUTION_RUNTIME) is not ledger or not ledger.ready
+                        or native_definition(hass, identifier) != (entity_id, expected_config)
+                        or not ownership.owns(identifier, binding, expected_config)):
+                    return "authorization_changed", None
+                try:
+                    snapshot = Telemetry(hass).snapshot(entry.entry_id)
+                    reason = automatic_source_reason(snapshot, spec["action"])
+                    if reason is not None:
+                        return reason, None
+                    target = resolve_command(hass, entry.entry_id, spec["action"])
+                    state = hass.states.get(target) if target else None
+                    if state is None or state.state == "unavailable" or not hass.services.has_service("button", "press"):
+                        return "command_entity_unavailable", None
+                    return None, target
+                except TelemetryUnavailable:
+                    return "vehicle_unavailable", None
+
+            await run_native_start(hass, ledger, scope, identifier, spec, check)
+            return
         raise HomeAssistantError("RAK HA scenario unavailable")
 
     async_register_admin_service(

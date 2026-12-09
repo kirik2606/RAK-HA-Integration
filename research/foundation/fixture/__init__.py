@@ -24,6 +24,7 @@ async def async_setup_entry(hass, entry):
             ("sensor", "latitude", "52" if value == "synthetic-a" else "48", "°"),
             ("sensor", "longitude", "4", "°"),
             ("binary_sensor", "ignition", "off", None),
+            ("binary_sensor", "connection", "on", None),
             ("binary_sensor", "guard", "unknown", None),
         )
         for domain, suffix, state, unit in readings:
