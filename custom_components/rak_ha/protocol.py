@@ -17,6 +17,7 @@ from .sessions import ConnectionSession, SessionError
 from .transport import TransportError
 from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
+from .execution import ExecutionError
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -34,6 +35,8 @@ _OPERATIONS = {
     "vehicle.subscribe": {"scope"},
     "vehicle.events": set(),
     "vehicle.unsubscribe": set(),
+    "command.status": {"action", "attempt_id"},
+    "scenario.results": {"before"},
     "session.close": set(),
 }
 
@@ -90,10 +93,11 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
+        self.journal = journal
         self.store = store
         self.session = ConnectionSession(store, binding_valid)
         self.channel = secrets.token_bytes(32)
@@ -197,6 +201,14 @@ class Protocol:
             elif op == "vehicle.unsubscribe":
                 self._unsubscribe()
                 result = {"closed": True}
+            elif op == "command.status":
+                if self.journal is None:
+                    raise TelemetryUnavailable
+                result = self.journal.command_status(self.session, request["action"], request["attempt_id"])
+            elif op == "scenario.results":
+                if self.journal is None:
+                    raise TelemetryUnavailable
+                result = self.journal.scenario_results(self.session, request["before"])
             elif op == "session.close":
                 self.close()
                 result = {"closed": True}
@@ -204,7 +216,7 @@ class Protocol:
                 raise ProtocolError("Unsupported operation")
         except (PairingError, SessionError, ValueError, TypeError):
             return {"id": rid, "ok": False, "error": "forbidden"}
-        except TelemetryUnavailable:
+        except (TelemetryUnavailable, ExecutionError):
             return {"id": rid, "ok": False, "error": "unavailable"}
         except SecurityStorageError:
             self.close()
@@ -212,9 +224,9 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry, history)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

@@ -114,6 +114,8 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     from cryptography.hazmat.primitives.asymmetric import ec
 
     test_admission()
+    own = ws_call(admin, type="rak_ha_foundation_lab/journal", source=selected_label)["result"]
+    foreign = ws_call(admin, type="rak_ha_foundation_lab/journal", source="synthetic-b" if selected_label == "synthetic-a" else "synthetic-a")["result"]
     start = datetime.now(timezone.utc) - timedelta(minutes=5)
     sensor = "sensor." + selected_label.replace("-", "_") + "_speed"
     expected_speed = 0 if selected_label == "synthetic-a" else 42
@@ -170,6 +172,8 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not state["safety_evidence_available"]
         assert not c.call("vehicle.location")["ok"]
         assert not c.call("vehicle.history", **query)["ok"]
+        assert not c.call("scenario.results", before="")["ok"]
+        assert not c.call("command.status", action="start", attempt_id=own["manual"])["ok"]
         assert not c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
@@ -196,7 +200,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events"],
+        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events", "scenario.read", "command.start"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
@@ -207,6 +211,12 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert "speed" not in location and "battery_voltage" not in location
         initial = c.call("vehicle.subscribe", scope="location")["result"]
         assert "latitude" in initial["fields"] and "speed" not in initial["fields"]
+        journal = c.call("scenario.results", before="")["result"]
+        assert [row["attempt_id"] for row in journal["rows"]] == [own["automatic"]]
+        assert not c.call("scenario.results", before=foreign["automatic"])["ok"]
+        assert c.call("command.status", action="start", attempt_id=own["manual"])["result"]["status"] == "blocked"
+        assert not c.call("command.status", action="start", attempt_id=foreign["manual"])["ok"]
+        assert not c.call("command.status", action="start", attempt_id=own["automatic"])["ok"]
         history = c.call("vehicle.history", **query)
         assert history["ok"], "Native Recorder unavailable"
         points = history["result"]["points"]

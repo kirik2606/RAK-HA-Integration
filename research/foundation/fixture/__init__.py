@@ -48,6 +48,7 @@ async def async_setup_entry(hass, entry):
         hass.data["rak_ha_foundation_lab.gateway"] = gateway
         websocket_api.async_register_command(hass, lab_certificate)
         websocket_api.async_register_command(hass, lab_ledger)
+        websocket_api.async_register_command(hass, lab_journal)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -125,3 +126,19 @@ async def lab_ledger(hass, connection, msg):
         connection.send_error(msg["id"], "failure", "Unsupported lab operation")
         return
     connection.send_result(msg["id"], {"ok": True})
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/journal", "source": str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_journal(hass, connection, msg):
+    """Populate only synthetic journal rows for the isolation test."""
+    from custom_components.rak_ha import EXECUTION_RUNTIME
+    from custom_components.rak_ha.execution import vehicle_scope
+    if msg["source"] not in ("synthetic-a", "synthetic-b"):
+        connection.send_error(msg["id"], "denied", "Not synthetic")
+        return
+    ledger = hass.data[EXECUTION_RUNTIME]
+    scope = vehicle_scope(msg["source"])
+    manual = await ledger.async_record_blocked(scope, "start", "manual")
+    automatic = await ledger.async_record_blocked(scope, "start", "automatic")
+    connection.send_result(msg["id"], {"manual": manual, "automatic": automatic})
