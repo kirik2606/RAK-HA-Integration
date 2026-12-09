@@ -11,7 +11,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from custom_components.rak_ha.pairing import Pairing, proof_message, b64
-from custom_components.rak_ha.security_store import SecurityStore, generate
+from custom_components.rak_ha.security_store import SecurityStore, generate, PERMISSIONS
 from custom_components.rak_ha.sessions import auth_message
 from custom_components.rak_ha.transport import Tunnel, server_context, WS_MAX_MSG_SIZE, TransportError
 from custom_components.rak_ha.protocol import serve_encrypted, decode_request, ProtocolError
@@ -122,6 +122,29 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         qr = await self.pairing.issue("car-a", "http://192.0.2.1:8123")
         await self.connect(qr)
         await self.tunnel.send(b'{"id":1,"op":"call_service"}')
+        with self.assertRaises((TransportError, ssl.SSLError)):
+            await self.tunnel.receive()
+
+    async def test_no_ha_lifecycle_operations_even_with_all_grants(self):
+        qr = await self.pairing.issue("car-a", "http://192.0.2.1:8123",
+                                      permissions=sorted(PERMISSIONS))
+        await self.connect(qr)
+        begin = (await self.call("pair.begin", invitation_id=qr["invitation_id"],
+                                invitation=qr["invitation"], public_key=b64(self.public)))["result"]
+        channel = base64.urlsafe_b64decode(begin["channel"] + "=" * (-len(begin["channel"]) % 4))
+        sig = self.sign(proof_message(qr["server_id"], qr["invitation_id"], begin["challenge"],
+                                      channel, self.public))
+        proof = (await self.call("pair.prove", invitation_id=qr["invitation_id"],
+                                 signature=sig))["result"]
+        client = proof["client_id"]
+        await self.pairing.approve(qr["invitation_id"], "car-a", proof["code"])
+        self.assertTrue((await self.login(client))["ok"])
+        self.assertEqual((await self.call("capabilities"))["result"]["permissions"], sorted(PERMISSIONS))
+        for op in ("homeassistant.restart", "homeassistant.stop", "ha.restart",
+                   "system.restart", "host.reboot", "call_service"):
+            with self.assertRaises(ProtocolError):
+                decode_request(json.dumps({"id": 1, "op": op}).encode("ascii"))
+        await self.tunnel.send(b'{"id":99,"op":"homeassistant.restart"}')
         with self.assertRaises((TransportError, ssl.SSLError)):
             await self.tunnel.receive()
 
