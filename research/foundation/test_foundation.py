@@ -390,7 +390,13 @@ def test_native_autonomous_start(admin, entry, label):
         for _ in range(40):
             observed = status()
             if observed == expected:
-                return
+                # The durable journal is written before the HA action returns.
+                # With native mode=single, a new trigger arriving before the
+                # previous run exits is intentionally dropped by HA. Wait for
+                # the actual automation to become idle before firing again.
+                state = expect("GET", "/api/states/" + entity, 200, token=admin)
+                if state["attributes"].get("current") == 0:
+                    return
             time.sleep(0.25)
         # Report only closed-set information from the disposable HA.
         # Do not dump trace variables, config, state attributes or logs;
@@ -399,7 +405,8 @@ def test_native_autonomous_start(admin, entry, label):
         state = state if isinstance(state, dict) else {}
         attributes = state.get("attributes", {})
         print("Native action diagnostic: enabled=" + str(state.get("state") == "on")
-              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered"))),
+              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered")))
+              + ", current_runs=" + str(attributes.get("current")),
               flush=True)
         logs = subprocess.run(["docker", "logs", "--tail", "300", CONTAINER],
                               capture_output=True, text=True, timeout=30)
