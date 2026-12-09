@@ -25,10 +25,6 @@ async def async_setup_entry(hass, entry):
             ("sensor", "longitude", "4", "°"),
             ("binary_sensor", "ignition", "off", None),
             ("binary_sensor", "guard", "unknown", None),
-            ("button", "guard_on", "unknown", None),
-            ("button", "guard_off", "unknown", None),
-            ("button", "autolaunch_on", "unknown", None),
-            ("button", "autolaunch_off", "unavailable", None),
         )
         for domain, suffix, state, unit in readings:
             entity = entities.async_get_or_create(
@@ -40,6 +36,7 @@ async def async_setup_entry(hass, entry):
             if unit is not None:
                 attrs["unit_of_measurement"] = unit
             hass.states.async_set(entity.entity_id, state, attrs)
+    await hass.config_entries.async_forward_entry_setups(entry, ["button"])
     websocket_api.async_register_command(hass, lab_prove)
     # This route exists only in the synthetic CI source component.
     from custom_components.rak_ha.gateway import GatewayView
@@ -59,10 +56,11 @@ async def async_setup_entry(hass, entry):
         websocket_api.async_register_command(hass, lab_native_compile)
         websocket_api.async_register_command(hass, lab_ownership)
         websocket_api.async_register_command(hass, lab_native_grant)
+        websocket_api.async_register_command(hass, lab_press_counts)
     return True
 
 async def async_unload_entry(hass, entry):
-    return True
+    return await hass.config_entries.async_unload_platforms(entry, ["button"])
 
 @websocket_api.websocket_command({
     "type": "rak_ha_foundation_lab/prove",
@@ -271,3 +269,9 @@ def lab_scenario_adapter(hass):
 
     return NativeScenarioAdapter(ownership, LoopbackNativeTransport(hass, grant, live),
                                  binding_for, lambda binding, field: native_entity(hass, binding, field))
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/press_counts"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_press_counts(hass, connection, msg):
+    connection.send_result(msg["id"], dict(hass.data.get("rak_ha_foundation_lab.presses", {})))

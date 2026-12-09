@@ -197,6 +197,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.results", before="")["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["manual"])["ok"]
         assert not c.call("command.check", action="start")["ok"]
+        assert not c.call("command.prepare", action="start")["ok"]
         assert not c.call("vehicle.subscribe", scope="state")["ok"]
         assert not c.call("scenario.list")["ok"]
         phones = menu(admin, entry, "phones")
@@ -240,11 +241,11 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.results", before=foreign["automatic"])["ok"]
         assert c.call("command.status", action="start", attempt_id=own["manual"])["result"]["status"] == "blocked"
         check = c.call("command.check", action="start")["result"]
-        assert check == {"action": "start", "available": False,
-                         "reason": "source_evidence_unverified", "execution_available": False}
+        assert check == {"action": "start", "available": True,
+                         "reason": "manual_confirmation_required", "execution_available": True}
         assert not c.call("command.check", action="stop")["ok"]
         assert not c.call("command.check", action="button.press")["ok"]
-        assert not c.call("capabilities")["result"]["commands_available"]
+        assert c.call("capabilities")["result"]["commands_available"]
         assert not c.call("command.status", action="start", attempt_id=foreign["manual"])["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["automatic"])["ok"]
         # Real native HA endpoint through explicitly delegated administrator
@@ -304,16 +305,31 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert "never-export" not in json.dumps(history)
         assert not c.call("vehicle.history", **{**query, "field": "sensor.other_car"})["ok"]
         assert not c.call("vehicle.history", **{**query, "start": "2020-01-01T00:00:00+00:00"})["ok"]
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
+        assert login(c, client)["ok"]
+        assert not c.call("command.prepare", action="stop")["ok"]
+        assert not c.call("command.prepare", action="button.press")["ok"]
+        prepared = c.call("command.prepare", action="start")["result"]
+        offer = prepared["offer_id"]
+        assert not c.call("command.execute", offer_id=offer, confirm=False)["ok"]
+        sent = c.call("command.execute", offer_id=offer, confirm=True)["result"]
+        assert sent["status"] == "sent"
+        assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
+        assert c.call("command.status", action="start", attempt_id=sent["attempt_id"])["result"]["status"] == "sent"
+        counts = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+        assert counts == {selected_label + ":autolaunch_on": 1}
+        pending = c.call("command.prepare", action="start")["result"]["offer_id"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         revoked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, options)
         assert revoked["reason"] == "phone_saved"
         try:
-            assert not c.call("vehicle.events")["ok"]
+            assert not c.call("command.execute", offer_id=pending, confirm=True)["ok"]
         except (ConnectionClosed, EOFError, ssl.SSLError):
             pass  # The server may close a connection during a permissions write.
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert not login(c, client)["ok"]
-    print("PASS: actual HA route, QR proof, administrator approval, reconnect and revocation", flush=True)
+    assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == {selected_label + ":autolaunch_on": 1}
+    print("PASS: actual HA route, manual button exactly once, scope, confirmation, revocation", flush=True)
     from test_android_client import test_android
     test_android(admin, entry, menu, submit, options, expected_speed + 2)

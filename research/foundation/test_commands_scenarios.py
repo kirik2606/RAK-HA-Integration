@@ -5,7 +5,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase, main
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety
+from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety, automatic_motion_reason
+from datetime import datetime, timedelta, timezone
 from custom_components.rak_ha.execution import ExecutionLedger, ExecutionError, vehicle_scope
 from custom_components.rak_ha.scenarios import InvalidScenario, validate_scenario, conditions_met
 
@@ -86,6 +87,22 @@ class Commands(IsolatedAsyncioTestCase):
         release.set()
         await task
         self.sender.assert_awaited_once()
+
+    async def test_automatic_motion_interlock(self):
+        now = datetime.now(timezone.utc)
+        reading = {"value": 0, "quality": "valid", "vehicle_measured_at": now.isoformat()}
+        def reason(**changes):
+            return automatic_motion_reason({"fields": {"speed": {**reading, **changes}}}, now=now)
+        self.assertIsNone(reason())
+        self.assertEqual(reason(value=0.1), "vehicle_moving")
+        self.assertEqual(reason(value=42, quality="unverified"), "vehicle_moving")
+        self.assertEqual(reason(value=None), "motion_unknown")
+        self.assertEqual(reason(value=float("nan")), "motion_unknown")
+        self.assertEqual(reason(quality="unverified"), "motion_unverified")
+        self.assertEqual(reason(vehicle_measured_at=(now-timedelta(seconds=31)).isoformat()), "motion_stale")
+        self.assertEqual(reason(vehicle_measured_at=(now+timedelta(seconds=1)).isoformat()), "motion_stale")
+        for action in ("start", "stop"):
+            self.assertFalse(current_source_safety({"fields": {"speed": reading}}, action, automatic=True))
 
     async def test_source_never_claims_safety(self):
         snapshot = {"speed": 0, "rpm": 0, "ignition": False}

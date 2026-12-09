@@ -8,6 +8,8 @@ existing client semantics and reliable source evidence are verified.
 import asyncio
 from dataclasses import dataclass
 from time import monotonic
+from datetime import datetime, timezone
+from math import isfinite
 from uuid import uuid4
 
 from .execution import ACTIONS, ExecutionError, vehicle_scope
@@ -89,11 +91,40 @@ class CommandExecutor:
             self.busy.discard(scope)
 
 
-def current_source_safety(_snapshot, _action, *, automatic=False):
-    """Production source cannot establish sufficient evidence today.
+def automatic_motion_reason(snapshot, *, now=None, max_age=30):
+    """Mandatory independent movement interlock; never accepts a phone flag.
 
-    HA state timestamps and a zero speed/RPM are not proof of safe parking,
-    source freshness, remote-start mode or absence of driver control.
-    This conservative predicate does not invent mandatory new sensors.
+    The 30-second ceiling is a conservative internal test parameter, not
+    a claim that the current source provides physical measurement timestamps.
+    Any positive speed is a veto, even if the reading is unverified.
     """
+    fields = snapshot.get("fields", {}) if isinstance(snapshot, dict) else {}
+    speed = fields.get("speed")
+    if not isinstance(speed, dict):
+        return "motion_unknown"
+    value = speed.get("value")
+    if type(value) not in (int, float) or not isfinite(value) or value < 0:
+        return "motion_unknown"
+    if value > 0:
+        return "vehicle_moving"
+    if speed.get("quality") != "valid":
+        return "motion_unverified"
+    try:
+        measured = datetime.fromisoformat(speed["vehicle_measured_at"])
+        if measured.utcoffset() is None:
+            return "motion_unverified"
+        age = ((now or datetime.now(timezone.utc)) - measured).total_seconds()
+        if not 0 <= age <= max_age:
+            return "motion_stale"
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return "motion_unverified"
+    return None
+
+
+def current_source_safety(snapshot, action, *, automatic=False):
+    """A stopped vehicle is necessary, but not proof of safe autonomous context."""
+    if automatic and action in ("start", "stop") and automatic_motion_reason(snapshot) is not None:
+        return False
+    # Current source does not establish physical freshness or remote-start
+    # handover. The separate explicit manual pathway does not call this gate.
     return False

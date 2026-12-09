@@ -18,6 +18,7 @@ from .transport import TransportError
 from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
+from .commands import CommandDenied
 from .scenario_ownership import OwnershipError
 
 MAX_REQUEST_BYTES = 8192
@@ -39,6 +40,8 @@ _OPERATIONS = {
     "vehicle.unsubscribe": set(),
     "command.status": {"action", "attempt_id"},
     "command.check": {"action"},
+    "command.prepare": {"action"},
+    "command.execute": {"offer_id", "confirm"},
     "scenario.results": {"before"},
     "scenario.list": set(),
     "scenario.create": {"spec"},
@@ -133,6 +136,8 @@ class Protocol:
 
     def close(self):
         self._unsubscribe()
+        if self.command_inspection is not None:
+            self.command_inspection.reset()
         self.session.close()
         self.closed = True
 
@@ -172,16 +177,22 @@ class Protocol:
                 result = {"code": code, "client_id": candidate, "approval_required": True}
             elif op == "auth.challenge":
                 self._unsubscribe()
+                if self.command_inspection is not None:
+                    self.command_inspection.reset()
                 self._count_attempt()
                 result = self.session.challenge(request["client_id"])
             elif op == "auth.prove":
                 self._unsubscribe()
+                if self.command_inspection is not None:
+                    self.command_inspection.reset()
                 self.session.authenticate(decode_b64(request["signature"], 80))
                 result = {"authenticated": True, "expires_in": 900}
             elif op == "capabilities":
                 result = self.session.capabilities()
                 result["vehicle_data_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.read"))
+                result["commands_available"] = (self.command_inspection is not None
+                    and self.command_inspection.available(self.session))
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
@@ -226,6 +237,14 @@ class Protocol:
                 if self.command_inspection is None:
                     raise TelemetryUnavailable
                 result = self.command_inspection.check(self.session, request["action"])
+            elif op == "command.prepare":
+                if self.command_inspection is None:
+                    raise TelemetryUnavailable
+                result = self.command_inspection.prepare(self.session, request["action"])
+            elif op == "command.execute":
+                if self.command_inspection is None or request["confirm"] is not True:
+                    raise SessionError("Confirmation required")
+                result = await self.command_inspection.execute(self.session, request["offer_id"])
             elif op == "command.status":
                 if self.journal is None:
                     raise TelemetryUnavailable
@@ -260,7 +279,7 @@ class Protocol:
                 result = {"closed": True}
             else:
                 raise ProtocolError("Unsupported operation")
-        except (PairingError, SessionError, ValueError, TypeError):
+        except (PairingError, SessionError, CommandDenied, ValueError, TypeError):
             return {"id": rid, "ok": False, "error": "forbidden"}
         except (TelemetryUnavailable, ExecutionError, OwnershipError):
             return {"id": rid, "ok": False, "error": "unavailable"}
