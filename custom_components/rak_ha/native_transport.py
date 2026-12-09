@@ -1,8 +1,8 @@
 """Native HA transport restricted to a verified local HTTP listener.
 
-No persistent credential, custom YAML writer, arbitrary URL,
-service or full HA lifecycle operation. A real authenticated administrator
-must explicitly supply a temporary grant. The caller must enforce object
+No persistent token, custom YAML writer, arbitrary URL, service or full HA
+lifecycle operation. The production grant references an existing HA
+administrator session, which is checked on every operation. The caller must enforce object
 ownership and the phone's independent permissions before each operation.
 """
 import asyncio
@@ -28,18 +28,19 @@ class NativeGrant:
     entry_id: str
     admin_id: str
     refresh_id: str
-    deadline: float
+    deadline: float | None
 
     @classmethod
-    def from_admin(cls, hass, entry_id, user, refresh_id):
+    def from_admin(cls, hass, entry_id, user, refresh_id, *, persistent=False):
         if not user.is_active or not user.is_admin or not refresh_id:
             raise OwnershipError("Native authorization unavailable")
-        grant = cls(entry_id, user.id, refresh_id, monotonic() + GRANT_SECONDS)
+        grant = cls(entry_id, user.id, refresh_id,
+                    None if persistent else monotonic() + GRANT_SECONDS)
         grant.refresh(hass)
         return grant
 
     def refresh(self, hass):
-        if monotonic() >= self.deadline:
+        if self.deadline is not None and monotonic() >= self.deadline:
             raise OwnershipError("Native authorization unavailable")
         refresh = hass.auth.async_get_refresh_token(self.refresh_id)
         if (refresh is None or refresh.user.id != self.admin_id

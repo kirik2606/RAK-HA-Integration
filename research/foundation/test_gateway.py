@@ -325,6 +325,20 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
+    # A config entry reload invalidates connections, not an explicit
+    # administrator grant tied to a still-valid HA auth session.
+    expect("POST", "/api/config/config_entries/entry/" + entry + "/reload", 200, token=admin)
+    for _ in range(60):
+        entries = expect("GET", "/api/config/config_entries/entry?domain=rak_ha", 200, token=admin)
+        if any(e["entry_id"] == entry and e["state"] == "loaded" for e in entries):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Entry did not reload")
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
+        assert login(c, client)["ok"]
+        assert c.call("capabilities")["result"]["scenario_management_available"]
+        assert c.call("scenario.list")["result"]["scenarios"] == []
         grant = menu(admin, entry, "native_management")
         assert submit(admin, grant, {"allow": False, "confirm": True}, options)["reason"] == "native_management_revoked"
         assert not c.call("scenario.list")["ok"]

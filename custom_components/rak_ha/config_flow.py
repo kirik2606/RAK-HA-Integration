@@ -130,16 +130,16 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                     step_id="native_management", errors={"confirm": "confirmation_required"},
                     data_schema=self._management_schema())
             entry_id = self.config_entry.entry_id
-            if user_input.get("allow") is False:
-                revoke_management(self.hass, entry_id)
-                return self.async_abort(reason="native_management_revoked")
             request = current_request.get()
             try:
+                if user_input.get("allow") is False:
+                    await revoke_management(self.hass, entry_id)
+                    return self.async_abort(reason="native_management_revoked")
                 # The actual HA auth middleware supplies this refresh ID.
                 # Never accept a token or ID from options/phone input.
-                grant_management(self.hass, entry_id, admin,
-                                 request.get(KEY_HASS_REFRESH_TOKEN_ID))
-            except OwnershipError:
+                await grant_management(self.hass, entry_id, admin,
+                                       request.get(KEY_HASS_REFRESH_TOKEN_ID))
+            except (OwnershipError, SecurityStorageError):
                 return self.async_abort(reason="native_management_unavailable")
             return self.async_abort(reason="native_management_granted")
         return self.async_show_form(step_id="native_management", data_schema=self._management_schema())

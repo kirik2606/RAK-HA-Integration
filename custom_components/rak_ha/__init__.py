@@ -81,8 +81,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entries = hass.data.get(DOMAIN)
     if entries is not None:
         entries.pop(entry.entry_id, None)
-        from .native_management import revoke_management
-        revoke_management(hass, entry.entry_id)
+        # Unload invalidates live adapters by binding generation. The
+        # explicit, session-bound delegation persists through a reload.
         pairing = hass.data.get(PAIRING_RUNTIME)
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)
@@ -98,3 +98,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await observer.close()
             hass.data.pop(SCENARIO_RUNTIME, None)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove only this entry's stored administrator delegation."""
+    runtime = hass.data.get(SECURITY_RUNTIME)
+    if runtime is None:
+        runtime = SecurityStore(hass)
+        try:
+            await runtime.async_initialize()
+        except SecurityStorageError:
+            return
+    try:
+        await runtime.async_set_native_grant(entry.entry_id)
+    except SecurityStorageError:
+        # A failed store remains closed; the removed entry cannot authorize
+        # any request. Preserve the recovery evidence rather than reset it.
+        return
