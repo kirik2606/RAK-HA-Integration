@@ -315,3 +315,5 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert not login(c, client)["ok"]
     print("PASS: actual HA route, QR proof, administrator approval, reconnect and revocation", flush=True)
+    from test_android_client import test_android
+    test_android(admin, entry, menu, submit, options, expected_speed + 2)

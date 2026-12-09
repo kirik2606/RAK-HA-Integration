@@ -1,0 +1,14 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'ru.rak.ha.lab'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ru.rak.ha.lab'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '1'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+dependencies { implementation 'com.squareup.okhttp3:okhttp:4.12.0' }
