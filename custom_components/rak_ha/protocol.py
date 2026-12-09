@@ -15,7 +15,7 @@ from .pairing import PairingError, b64
 from .security_store import SecurityStorageError, canonical_uuid
 from .sessions import ConnectionSession, SessionError
 from .transport import TransportError
-from .telemetry import TelemetryUnavailable
+from .telemetry import TelemetryUnavailable, LOCATION
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -29,6 +29,7 @@ _OPERATIONS = {
     "capabilities": set(),
     "vehicle.state": set(),
     "vehicle.location": set(),
+    "vehicle.history": {"field", "start", "end"},
     "session.close": set(),
 }
 
@@ -85,9 +86,10 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None):
         self.pairing = pairing
         self.telemetry = telemetry
+        self.history = history
         self.store = store
         self.session = ConnectionSession(store, binding_valid)
         self.channel = secrets.token_bytes(32)
@@ -142,6 +144,9 @@ class Protocol:
                 result = self.session.capabilities()
                 result["vehicle_data_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.read"))
+                result["history_available"] = (
+                    self.history is not None and self.history.available()
+                    and self.session.permits("vehicle.history"))
                 result["location_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.location"))
             elif op in ("vehicle.state", "vehicle.location"):
@@ -151,6 +156,17 @@ class Protocol:
                     raise TelemetryUnavailable
                 result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location")
                 self.session.authorized_entry(permission)
+            elif op == "vehicle.history":
+                entry_id = self.session.authorized_entry("vehicle.history")
+                key = request["field"]
+                if key in LOCATION:
+                    self.session.authorized_entry("vehicle.location")
+                if self.history is None:
+                    raise TelemetryUnavailable
+                result = await self.history.read(entry_id, key, request["start"], request["end"])
+                self.session.authorized_entry("vehicle.history")
+                if key in LOCATION:
+                    self.session.authorized_entry("vehicle.location")
             elif op == "session.close":
                 self.close()
                 result = {"closed": True}
@@ -166,9 +182,9 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

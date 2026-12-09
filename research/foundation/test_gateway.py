@@ -5,6 +5,9 @@ import json
 import ssl
 import struct
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import time
+from test_native import expect
 
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -111,6 +114,16 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     from cryptography.hazmat.primitives.asymmetric import ec
 
     test_admission()
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+    sensor = "sensor." + selected_label.replace("-", "_") + "_speed"
+    expected_speed = 0 if selected_label == "synthetic-a" else 42
+    expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
+           body={"state": str(expected_speed + 1), "attributes": {"unit_of_measurement": "km/h"}})
+    expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
+           body={"state": str(expected_speed), "attributes": {"unit_of_measurement": "km/h", "synthetic_private_attribute": "never-export"}})
+    time.sleep(3)  # Recorder commit interval in disposable HA is one second.
+    end = datetime.now(timezone.utc)
+    query = {"field": "speed", "start": start.isoformat(), "end": end.isoformat()}
     pair = menu(admin, entry, "pair")
     assert pair["type"] == "form", pair.get("reason")
     form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, options)
@@ -156,9 +169,10 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert "never-export" not in json.dumps(state)
         assert not state["safety_evidence_available"]
         assert not c.call("vehicle.location")["ok"]
+        assert not c.call("vehicle.history", **query)["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location"],
+        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
@@ -166,6 +180,15 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert location["latitude"]["value"] == (52 if selected_label == "synthetic-a" else 48)
         assert location["longitude"]["value"] == 4
         assert "speed" not in location and "battery_voltage" not in location
+        history = c.call("vehicle.history", **query)
+        assert history["ok"], "Native Recorder unavailable"
+        points = history["result"]["points"]
+        assert any(p["value"] == expected_speed + 1 for p in points), "Recorded change missing"
+        assert all(p["quality"] == "unverified" for p in points)
+        assert all(p["vehicle_measured_at"] is None for p in points)
+        assert "never-export" not in json.dumps(history)
+        assert not c.call("vehicle.history", **{**query, "field": "sensor.other_car"})["ok"]
+        assert not c.call("vehicle.history", **{**query, "start": "2020-01-01T00:00:00+00:00"})["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         revoked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, options)
