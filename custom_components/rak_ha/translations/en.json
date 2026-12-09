@@ -133,18 +133,34 @@
   "selector": {
     "permissions": {
       "options": {
-        "vehicle.read": "Read telemetry",
-        "vehicle.history": "History",
-        "vehicle.events": "Events",
-        "vehicle.location": "Location",
-        "command.guard_on": "Arm",
-        "command.guard_off": "Disarm",
-        "command.start": "Start engine",
-        "command.stop": "Stop engine",
-        "scenario.read": "View scenarios",
-        "scenario.create": "Create scenarios",
-        "scenario.delete": "Delete scenarios",
-        "scenario.control": "Enable and disable scenarios"
+        "vehicle_read": "Read telemetry",
+        "vehicle_history": "History",
+        "vehicle_events": "Events",
+        "vehicle_location": "Location",
+        "command_guard_on": "Arm",
+        "command_guard_off": "Disarm",
+        "command_start": "Start engine",
+        "command_stop": "Stop engine",
+        "scenario_read": "View scenarios",
+        "scenario_create": "Create scenarios",
+        "scenario_delete": "Delete scenarios",
+        "scenario_control": "Enable and disable scenarios"
+      }
+    }
+  },
+  "services": {
+    "execute_scenario": {
+      "name": "Execute protected scenario action",
+      "description": "For a native trigger of an owned automation only. Direct service calls do not authorize a vehicle command.",
+      "fields": {
+        "scenario_id": {
+          "name": "Scenario UUID",
+          "description": "Identifier of the automation owned by the bound vehicle."
+        },
+        "operation": {
+          "name": "Operation",
+          "description": "Remote start or native remote-start cancellation."
+        }
       }
     }
   }

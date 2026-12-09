@@ -22,6 +22,15 @@ from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN, CONF
 from .vehicles import discover
 
 
+# HA translation keys cannot contain dots. Keep the public permission
+# contract unchanged and map the native options selector explicitly.
+PERMISSION_OPTIONS = {permission.replace(".", "_"): permission for permission in PERMISSIONS}
+
+
+def selected_permissions(values):
+    return [PERMISSION_OPTIONS[value] for value in values]
+
+
 def address_fields(defaults=None):
     defaults = defaults or {}
     return {
@@ -112,7 +121,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     @staticmethod
     def _permissions():
         return selector.SelectSelector(selector.SelectSelectorConfig(
-            options=sorted(PERMISSIONS), multiple=True,
+            options=sorted(PERMISSION_OPTIONS), multiple=True,
             translation_key="permissions"))
 
     async def async_step_init(self, user_input=None):
@@ -283,7 +292,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         self.config_entry.entry_id,
                         self.config_entry.options.get(CONF_LOCAL_URL, ""),
                         self.config_entry.options.get(CONF_EXTERNAL_URL, ""),
-                        user_input.get("permissions", []),
+                        selected_permissions(user_input.get("permissions", [])),
                     )
                     self._pair_admin = admin.id
                 except (PairingError, SecurityStorageError):
@@ -369,12 +378,12 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         ok = await runtime.async_revoke(client_id, entry_id)
                     else:
                         ok = await runtime.async_change_permissions(
-                            client_id, entry_id, user_input.get("permissions", []))
+                            client_id, entry_id, selected_permissions(user_input.get("permissions", [])))
                 except SecurityStorageError:
                     return self.async_abort(reason="security_unavailable")
                 return self.async_abort(reason="phone_saved" if ok else "phone_unavailable")
         return self.async_show_form(step_id="phone", errors=errors, data_schema=probatio.Schema({
-            probatio.Required("permissions", default=list(clients[client_id])): self._permissions(),
+            probatio.Required("permissions", default=[p.replace(".", "_") for p in clients[client_id]]): self._permissions(),
             probatio.Required("revoke", default=False): selector.BooleanSelector(),
             probatio.Required("confirm", default=False): selector.BooleanSelector(),
         }))

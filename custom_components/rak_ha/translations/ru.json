@@ -133,18 +133,34 @@
   "selector": {
     "permissions": {
       "options": {
-        "vehicle.read": "Чтение телеметрии",
-        "vehicle.history": "История",
-        "vehicle.events": "События",
-        "vehicle.location": "Местоположение",
-        "command.guard_on": "Постановка на охрану",
-        "command.guard_off": "Снятие с охраны",
-        "command.start": "Запуск двигателя",
-        "command.stop": "Остановка двигателя",
-        "scenario.read": "Просмотр сценариев",
-        "scenario.create": "Создание сценариев",
-        "scenario.delete": "Удаление сценариев",
-        "scenario.control": "Включение и выключение сценариев"
+        "vehicle_read": "Чтение телеметрии",
+        "vehicle_history": "История",
+        "vehicle_events": "События",
+        "vehicle_location": "Местоположение",
+        "command_guard_on": "Постановка на охрану",
+        "command_guard_off": "Снятие с охраны",
+        "command_start": "Запуск двигателя",
+        "command_stop": "Остановка двигателя",
+        "scenario_read": "Просмотр сценариев",
+        "scenario_create": "Создание сценариев",
+        "scenario_delete": "Удаление сценариев",
+        "scenario_control": "Включение и выключение сценариев"
+      }
+    }
+  },
+  "services": {
+    "execute_scenario": {
+      "name": "Выполнить защищённое действие сценария",
+      "description": "Только для штатного триггера управляемой автоматизации. Прямой вызов не разрешает автомобильную команду.",
+      "fields": {
+        "scenario_id": {
+          "name": "UUID сценария",
+          "description": "Идентификатор принадлежащей автомобилю автоматизации."
+        },
+        "operation": {
+          "name": "Действие",
+          "description": "Автозапуск или штатная отмена автозапуска."
+        }
       }
     }
   }

@@ -33,7 +33,7 @@ def test_android(admin, entry, menu, submit, options, speed):
     if os.environ.get("RAK_ANDROID_TEST") != "1":
         return
     pair = menu(admin, entry, "pair")
-    form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, options)
+    form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, options)
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     wrong = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)

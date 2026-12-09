@@ -13,5 +13,8 @@
   "dependencies": [
     "http"
   ],
-  "requirements": []
+  "requirements": [],
+  "after_dependencies": [
+    "recorder"
+  ]
 }

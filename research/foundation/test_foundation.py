@@ -204,9 +204,9 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert empty["type"] == "abort" and empty["reason"] == "no_phones"
     pair = menu(admin, entry, "pair")
     assert pair["type"] == "form" and pair["step_id"] == "pair", (pair["type"], pair.get("reason"))
-    bad = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": False}, OPTIONS)
+    bad = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": False}, OPTIONS)
     assert bad["errors"]["trusted"] == "trusted_required"
-    form = submit(admin, bad, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)
+    form = submit(admin, bad, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
     assert form["step_id"] == "confirm"
     fields = {f["name"]: f for f in form["data_schema"]}
     qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
@@ -228,7 +228,7 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert len(choices) == 1
     client = choices[0]["value"]
     phone = submit(admin, phones, {"client": client}, OPTIONS)
-    changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.history"],
+    changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
                                     "revoke": False, "confirm": True}, OPTIONS)
     assert changed["reason"] == "phone_saved"
     assert container_python(
@@ -568,7 +568,7 @@ def test_server_key_rotation(admin, entry):
     assert menu(admin, entry, "rotate_key")["reason"] == "recovery_unavailable"
     def new_qr():
         pair = menu(admin, entry, "pair")
-        form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)
+        form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
         fields = {f["name"]: f for f in form["data_schema"]}
         qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
         return form, qr

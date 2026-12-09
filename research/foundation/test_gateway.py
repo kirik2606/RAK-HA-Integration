@@ -132,7 +132,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     query = {"field": "speed", "start": start.isoformat(), "end": end.isoformat()}
     pair = menu(admin, entry, "pair")
     assert pair["type"] == "form", pair.get("reason")
-    form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, options)
+    form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, options)
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     # JVM client gets only the public key from the QR, never the additional
     # certificate used by the Python fixture. No invitation secret is sent.
@@ -202,7 +202,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.list")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.events"],
+        changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_events"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         initial = c.call("vehicle.subscribe", scope="state")["result"]
@@ -225,7 +225,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events", "scenario.read", "scenario.create", "scenario.delete", "scenario.control", "command.start"],
+        changed = submit(admin, phone, {"permissions": ["vehicle_location", "vehicle_history", "vehicle_events", "scenario_read", "scenario_create", "scenario_delete", "scenario_control", "command_start"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
