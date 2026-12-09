@@ -1,11 +1,12 @@
 """Run only on a fresh isolated CI HA. No vehicle or phone connection."""
 import sys
+import json
 import subprocess
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "native_automation"))
-from test_native import await_startup, create_owner, expect, make_nonadmin, request
+from test_native import await_startup, create_owner, expect, make_nonadmin, request, ws_call
 
 FLOW = "/api/config/config_entries/flow"
 OPTIONS = "/api/config/config_entries/options/flow"
@@ -104,6 +105,67 @@ def test_corrupt_store(admin, entry):
     print("PASS: corrupt security store blocks setup without replacement", flush=True)
 
 
+def menu(admin, entry, step):
+    flow = start(admin, entry, OPTIONS)
+    assert flow["type"] == "menu"
+    return submit(admin, flow, {"next_step_id": step}, OPTIONS)
+
+
+def test_native_pairing_ui(admin, ordinary, entry):
+    expect("POST", OPTIONS, (401, 403), token=ordinary, body={"handler": entry})
+    empty = menu(admin, entry, "phones")
+    assert empty["type"] == "abort" and empty["reason"] == "no_phones"
+    pair = menu(admin, entry, "pair")
+    bad = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": False}, OPTIONS)
+    assert bad["errors"]["trusted"] == "trusted_required"
+    form = submit(admin, bad, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)
+    assert form["step_id"] == "confirm"
+    fields = {f["name"]: f for f in form["data_schema"]}
+    qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
+    expect("GET", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary)
+    expect("POST", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary,
+           body={"code": "000000"})
+    rejected = submit(admin, form, {"code": "000000"}, OPTIONS)
+    assert rejected["errors"]["code"] == "pairing_not_verified"
+    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
+                    invitation_id=qr["invitation_id"], invitation=qr["invitation"],
+                    server_id=qr["server_id"])
+    assert proof["success"], "Synthetic proof failed"
+    code = proof["result"]["code"]
+    approved = submit(admin, rejected, {"code": code}, OPTIONS)
+    assert approved["type"] == "abort" and approved["reason"] == "pairing_complete"
+    phones = menu(admin, entry, "phones")
+    fields = {f["name"]: f for f in phones["data_schema"]}
+    choices = fields["client"]["selector"]["select"]["options"]
+    assert len(choices) == 1
+    client = choices[0]["value"]
+    phone = submit(admin, phones, {"client": client}, OPTIONS)
+    changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.history"],
+                                    "revoke": False, "confirm": True}, OPTIONS)
+    assert changed["reason"] == "phone_saved"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes()); "
+        "c=next(iter(d['data']['clients'].values())); "
+        "print(set(c['permissions'])=={'vehicle.read','vehicle.history'} and not c['revoked'])"
+    ) == "True"
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    phones = menu(admin, entry, "phones")
+    phone = submit(admin, phones, {"client": client}, OPTIONS)
+    blocked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": False}, OPTIONS)
+    assert blocked["errors"]["confirm"] == "confirmation_required"
+    revoked = submit(admin, blocked, {"permissions": [], "revoke": True, "confirm": True}, OPTIONS)
+    assert revoked["reason"] == "phone_saved"
+    assert menu(admin, entry, "phones")["reason"] == "no_phones"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes()); "
+        "print(next(iter(d['data']['clients'].values()))['revoked'] is True)"
+    ) == "True"
+    print("PASS: native administrator QR, proof/approval, persisted permissions, reload and revocation", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -132,14 +194,14 @@ def main():
 
     duplicate = submit(admin, start(admin, "rak_ha"), data)
     assert duplicate["type"] == "abort" and duplicate["reason"] == "already_configured"
-    opt = start(admin, entry, OPTIONS)
+    opt = submit(admin, start(admin, entry, OPTIONS), {"next_step_id": "addresses"}, OPTIONS)
     bad = submit(admin, opt, {"local_url": "http://user:pass@example.invalid",
                                "external_url": ""}, OPTIONS)
     assert bad["type"] == "form" and bad["errors"]["local_url"] == "invalid_local_url"
     good = submit(admin, bad, {"local_url": "http://192.0.2.1:8123",
                               "external_url": "https://example.invalid"}, OPTIONS)
     assert good["type"] == "create_entry"
-    opt = start(admin, entry, OPTIONS)
+    opt = submit(admin, start(admin, entry, OPTIONS), {"next_step_id": "addresses"}, OPTIONS)
     fields = {f["name"]: f for f in opt["data_schema"]}
     assert fields["local_url"]["default"] == "http://192.0.2.1:8123"
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
@@ -153,6 +215,7 @@ def main():
         "api_available": False, "commands_available": False, "scenarios_available": False,
     }
     test_security_store(admin, entry)
+    test_native_pairing_ui(admin, ordinary, entry)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False

@@ -1,8 +1,14 @@
-"""Native setup and address options; no phone credentials or network calls."""
+"""Native setup and administrator-only options; no mobile route yet."""
 import probatio
 
 from homeassistant import config_entries
 from homeassistant.helpers import selector
+from homeassistant.helpers.http import current_request
+
+from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
+from .pairing import PairingError
+from .qr_form import invitation_schema
+from .security_store import PERMISSIONS, SecurityStorageError
 
 from .addresses import valid_address
 from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN
@@ -76,7 +82,36 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class RakHaOptionsFlow(config_entries.OptionsFlow):
+    def _admin(self):
+        request = current_request.get()
+        user = request.get("hass_user") if request is not None else None
+        return user if user is not None and user.is_admin and user.is_active else None
+
+    def _runtime(self):
+        return self.hass.data.get(SECURITY_RUNTIME)
+
+    def _pairing(self):
+        return self.hass.data.get(PAIRING_RUNTIME)
+
+    def _available(self):
+        runtime = self._runtime()
+        return (runtime is not None and runtime.ready
+                and active_binding(self.hass, self.config_entry.entry_id))
+
+    @staticmethod
+    def _permissions():
+        return selector.SelectSelector(selector.SelectSelectorConfig(
+            options=sorted(PERMISSIONS), multiple=True,
+            translation_key="permissions"))
+
     async def async_step_init(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones"])
+
+    async def async_step_addresses(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
         errors = {}
         if user_input is not None:
             errors = address_errors(user_input)
@@ -89,9 +124,119 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                     },
                 )
         return self.async_show_form(
-            step_id="init",
+            step_id="addresses",
             data_schema=probatio.Schema(
                 address_fields(user_input if user_input is not None else self.config_entry.options)
             ),
             errors=errors,
         )
+
+    async def async_step_pair(self, user_input=None):
+        admin = self._admin()
+        if admin is None:
+            return self.async_abort(reason="admin_required")
+        if not self._available() or self._pairing() is None:
+            return self.async_abort(reason="security_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("trusted") is not True:
+                errors["trusted"] = "trusted_required"
+            else:
+                try:
+                    self._invitation = await self._pairing().issue(
+                        self.config_entry.entry_id,
+                        self.config_entry.options.get(CONF_LOCAL_URL, ""),
+                        self.config_entry.options.get(CONF_EXTERNAL_URL, ""),
+                        user_input.get("permissions", []),
+                    )
+                    self._pair_admin = admin.id
+                except (PairingError, SecurityStorageError):
+                    return self.async_abort(reason="security_unavailable")
+                return await self.async_step_confirm()
+        return self.async_show_form(
+            step_id="pair", errors=errors,
+            data_schema=probatio.Schema({
+                probatio.Required("permissions", default=[]): self._permissions(),
+                probatio.Required("trusted", default=False): selector.BooleanSelector(),
+            }),
+        )
+
+    async def async_step_confirm(self, user_input=None):
+        admin = self._admin()
+        if admin is None or admin.id != getattr(self, "_pair_admin", None):
+            return self.async_abort(reason="admin_required")
+        if not self._available() or self._pairing() is None:
+            return self.async_abort(reason="security_unavailable")
+        invitation = self._invitation
+        errors = {}
+        if user_input is not None:
+            try:
+                await self._pairing().approve(
+                    invitation["invitation_id"], self.config_entry.entry_id,
+                    user_input.get("code", ""),
+                )
+            except PairingError:
+                errors["code"] = "pairing_not_verified"
+            except SecurityStorageError:
+                return self.async_abort(reason="security_unavailable")
+            else:
+                self._invitation = None
+                return self.async_abort(reason="pairing_complete")
+        return self.async_show_form(
+            step_id="confirm", errors=errors,
+            data_schema=invitation_schema(invitation).extend({
+                probatio.Required("code"): selector.TextSelector(),
+            }),
+        )
+
+    async def async_step_phones(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        runtime = self._runtime()
+        if runtime is None or not runtime.ready:
+            return self.async_abort(reason="security_unavailable")
+        clients = runtime.list_clients(self.config_entry.entry_id)
+        if not clients:
+            return self.async_abort(reason="no_phones")
+        if user_input is not None:
+            client_id = user_input.get("client")
+            if client_id not in clients:
+                return self.async_abort(reason="phone_unavailable")
+            self._selected_client = client_id
+            return await self.async_step_phone()
+        return self.async_show_form(step_id="phones", data_schema=probatio.Schema({
+            probatio.Required("client"): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": client_id, "label": client_id} for client_id in sorted(clients)],
+            )),
+        }))
+
+    async def async_step_phone(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        runtime = self._runtime()
+        if runtime is None or not runtime.ready:
+            return self.async_abort(reason="security_unavailable")
+        entry_id = self.config_entry.entry_id
+        client_id = getattr(self, "_selected_client", None)
+        clients = runtime.list_clients(entry_id)
+        if client_id not in clients:
+            return self.async_abort(reason="phone_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            else:
+                try:
+                    if user_input.get("revoke") is True:
+                        ok = await runtime.async_revoke(client_id, entry_id)
+                    else:
+                        ok = await runtime.async_change_permissions(
+                            client_id, entry_id, user_input.get("permissions", []))
+                except SecurityStorageError:
+                    return self.async_abort(reason="security_unavailable")
+                return self.async_abort(reason="phone_saved" if ok else "phone_unavailable")
+        return self.async_show_form(step_id="phone", errors=errors, data_schema=probatio.Schema({
+            probatio.Required("permissions", default=list(clients[client_id])): self._permissions(),
+            probatio.Required("revoke", default=False): selector.BooleanSelector(),
+            probatio.Required("confirm", default=False): selector.BooleanSelector(),
+        }))

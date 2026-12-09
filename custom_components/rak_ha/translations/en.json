@@ -24,17 +24,85 @@
   "options": {
     "step": {
       "init": {
+        "title": "RAK HA settings",
+        "menu_options": {
+          "addresses": "Connection addresses",
+          "pair": "Pair a phone",
+          "phones": "Manage phones"
+        }
+      },
+      "addresses": {
         "title": "Connection addresses",
         "description": "Only the addresses are saved. No connection is established yet.",
         "data": {
           "local_url": "Local Home Assistant address",
           "external_url": "External HTTPS address (optional)"
         }
+      },
+      "pair": {
+        "title": "Pair a phone",
+        "description": "Grant only necessary permissions. Use a trusted administrator interface; HTTP on an untrusted network can allow QR substitution. The mobile route is not enabled yet.",
+        "data": {
+          "permissions": "Permissions",
+          "trusted": "I confirm this is a trusted connection"
+        }
+      },
+      "confirm": {
+        "title": "Confirm phone",
+        "description": "The invitation expires in 5 minutes. Enter the six-digit code shown by the phone after checking the device.",
+        "data": {
+          "qr": "QR code",
+          "code": "Confirmation code"
+        }
+      },
+      "phones": {
+        "title": "Phones",
+        "data": {
+          "client": "Phone (ID)"
+        }
+      },
+      "phone": {
+        "title": "Phone permissions",
+        "description": "Revocation prevents the phone from reconnecting.",
+        "data": {
+          "permissions": "Permissions",
+          "revoke": "Revoke access",
+          "confirm": "Confirm change"
+        }
       }
     },
     "error": {
       "invalid_local_url": "Enter a valid HTTP or HTTPS origin.",
-      "invalid_external_url": "Enter a valid HTTPS origin or leave blank."
+      "invalid_external_url": "Enter a valid HTTPS origin or leave blank.",
+      "trusted_required": "Confirm a trusted connection.",
+      "pairing_not_verified": "Invalid code, phone not verified, or invitation expired. Start again if needed.",
+      "confirmation_required": "Confirm the change."
+    },
+    "abort": {
+      "admin_required": "HA administrator required.",
+      "security_unavailable": "Security storage or binding unavailable.",
+      "pairing_complete": "Phone paired.",
+      "no_phones": "No paired phones.",
+      "phone_unavailable": "Phone unavailable.",
+      "phone_saved": "Changes saved."
+    }
+  },
+  "selector": {
+    "permissions": {
+      "options": {
+        "vehicle.read": "Read telemetry",
+        "vehicle.history": "History",
+        "vehicle.events": "Events",
+        "vehicle.location": "Location",
+        "command.guard_on": "Arm",
+        "command.guard_off": "Disarm",
+        "command.start": "Start engine",
+        "command.stop": "Stop engine",
+        "scenario.read": "View scenarios",
+        "scenario.create": "Create scenarios",
+        "scenario.delete": "Delete scenarios",
+        "scenario.control": "Enable and disable scenarios"
+      }
     }
   }
 }

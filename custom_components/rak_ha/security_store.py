@@ -228,3 +228,27 @@ class SecurityStore:
         if client is None or client["revoked"]:
             return None
         return client["entry_id"], client["public_key"]
+
+    def list_clients(self, entry_id):
+        """Only active clients in the selected binding; never return keys."""
+        if self._data is None:
+            raise SecurityStorageError("Security state unavailable")
+        return {
+            client_id: tuple(client["permissions"])
+            for client_id, client in self._data["clients"].items()
+            if client["entry_id"] == entry_id and not client["revoked"]
+        }
+
+    async def async_change_permissions(self, client_id, entry_id, permissions):
+        """Internal administrator operation. Revoked clients cannot be restored."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            client = self._data["clients"].get(client_id)
+            if client is None or client["entry_id"] != entry_id or client["revoked"]:
+                return False
+            data = deepcopy(self._data)
+            data["clients"][client_id]["permissions"] = sorted(permissions)
+            validate(data)
+            await self._commit(data)
+            return True
