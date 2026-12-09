@@ -384,11 +384,43 @@ def test_native_autonomous_start(admin, entry, label):
             "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
             "if r.get('scenario_id')==" + repr(key.removeprefix("rak_ha_")) + "))")
     def await_status(expected):
+        observed = ""
         for _ in range(40):
-            if status() == expected:
+            observed = status()
+            if observed == expected:
                 return
             time.sleep(0.25)
-        raise AssertionError("Native action did not produce expected journal outcome")
+        # Report only closed-set information from the disposable HA.
+        # Do not dump trace variables, config, state attributes or logs;
+        # these may contain credentials or private data in other contexts.
+        _, state = request("GET", "/api/states/" + entity, token=admin)
+        state = state if isinstance(state, dict) else {}
+        attributes = state.get("attributes", {})
+        print("Native action diagnostic: enabled=" + str(state.get("state") == "on")
+              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered"))),
+              flush=True)
+        logs = subprocess.run(["docker", "logs", "--tail", "300", CONTAINER],
+                              capture_output=True, text=True, timeout=30)
+        messages = logs.stdout + logs.stderr
+        known_errors = (
+            "RAK HA scenario unavailable",
+            "RAK HA execution blocked: autonomous permission not granted",
+            "RAK HA execution blocked: unsupported native configuration",
+            "RAK HA execution blocked: operation mismatch",
+            "RAK HA execution blocked: native trigger required",
+            "RAK HA execution blocked: busy",
+            "RAK HA execution blocked: vehicle_moving",
+            "RAK HA execution blocked: motion_unknown",
+            "RAK HA execution blocked: start limit",
+            "RAK HA execution blocked: changed state",
+            "RAK HA execution ledger unavailable",
+            "RAK HA command outcome unknown",
+        )
+        for message in known_errors:
+            if message in messages:
+                print("Native action diagnostic: " + message, flush=True)
+        raise AssertionError(
+            f"Native action journal mismatch: expected {expected!r}, observed {observed!r}")
     # Real HA trigger fires while moving and is independently vetoed.
     set_sensor(rpm, 0, "RPM")
     await_status("blocked")
