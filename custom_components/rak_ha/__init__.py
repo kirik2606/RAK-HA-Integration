@@ -16,9 +16,13 @@ EXECUTION_RUNTIME = "rak_ha.execution_runtime"
 SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
 SCENARIO_OBSERVER = "rak_ha.scenario_observer"
 GATEWAY_RUNTIME = "rak_ha.gateway_runtime"
+RECOVERY_RUNTIME = "rak_ha.recovery_runtime"
 
 
 def active_binding(hass, entry_id):
+    gate = hass.data.get(RECOVERY_RUNTIME)
+    if gate is None or not gate.initialized or gate.paused:
+        return False
     entry = hass.config_entries.async_get_entry(entry_id)
     return bool(entry and entry.domain == DOMAIN
                 and entry.state is ConfigEntryState.LOADED
@@ -33,6 +37,11 @@ def binding_generation(hass, entry_id):
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .recovery import RecoveryGate
+    gate = hass.data.get(RECOVERY_RUNTIME)
+    if gate is None:
+        gate = hass.data[RECOVERY_RUNTIME] = RecoveryGate(hass)
+    await gate.async_initialize()
     runtime = hass.data.get(SECURITY_RUNTIME)
     if runtime is None:
         runtime = hass.data[SECURITY_RUNTIME] = SecurityStore(hass)
@@ -81,8 +90,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entries = hass.data.get(DOMAIN)
     if entries is not None:
         entries.pop(entry.entry_id, None)
-        from .native_management import revoke_management
-        revoke_management(hass, entry.entry_id)
+        # Unload invalidates live adapters by binding generation. The
+        # explicit, session-bound delegation persists through a reload.
         pairing = hass.data.get(PAIRING_RUNTIME)
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)
@@ -98,3 +107,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await observer.close()
             hass.data.pop(SCENARIO_RUNTIME, None)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove only this entry's stored administrator delegation."""
+    runtime = hass.data.get(SECURITY_RUNTIME)
+    if runtime is None:
+        runtime = SecurityStore(hass)
+        try:
+            await runtime.async_initialize()
+        except SecurityStorageError:
+            return
+    try:
+        await runtime.async_set_native_grant(entry.entry_id)
+    except SecurityStorageError:
+        # A failed store remains closed; the removed entry cannot authorize
+        # any request. Preserve the recovery evidence rather than reset it.
+        return

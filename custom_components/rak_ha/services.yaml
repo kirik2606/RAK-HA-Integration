@@ -1,0 +1,13 @@
+execute_scenario:
+  fields:
+    scenario_id:
+      required: true
+      selector:
+        text:
+    operation:
+      required: true
+      selector:
+        select:
+          options:
+            - start
+            - stop

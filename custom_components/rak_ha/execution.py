@@ -193,6 +193,28 @@ def reserve_start(data, scope, now, zone, *, scenario_id=None, trigger=None):
     return attempt
 
 
+def reserve_stop(data, scope, now, zone, *, scenario_id, trigger=None):
+    """Reserve one remote-start cancellation; no start quota consumption."""
+    canonical_uuid(scenario_id)
+    vehicle, now = prepare_vehicle(data, scope, now)
+    if trigger is not None:
+        from .trigger_evidence import interval_window
+        day = interval_window(trigger, now.astimezone(zone))
+        if day is None:
+            raise LimitDenied("Outside interval window")
+        window_key = scenario_id + ":" + day
+        if window_key in vehicle["windows"]:
+            raise LimitDenied("Window already used")
+        vehicle["windows"][window_key] = now.isoformat()
+    attempt = str(uuid4())
+    vehicle["journal"].append({
+        "attempt_id": attempt, "at": now.isoformat(), "action": "stop",
+        "origin": "automatic", "status": "unknown", "scenario_id": scenario_id,
+    })
+    prune(vehicle, now)
+    return attempt
+
+
 class ExecutionLedger:
     def __init__(self, hass):
         self.hass = hass
@@ -252,6 +274,20 @@ class ExecutionLedger:
                 raise ExecutionError("Time zone unavailable") from None
             attempt = reserve_start(data, scope, now or datetime.now(timezone.utc), zone,
                                     scenario_id=scenario_id, trigger=trigger)
+            await self._commit(data)
+            return attempt
+
+    async def async_reserve_auto_stop(self, scope, *, scenario_id, trigger=None, now=None):
+        async with self.lock:
+            if self._data is None:
+                raise ExecutionError("Ledger unavailable")
+            data = deepcopy(self._data)
+            try:
+                zone = ZoneInfo(self.hass.config.time_zone)
+            except Exception:
+                raise ExecutionError("Time zone unavailable") from None
+            attempt = reserve_stop(data, scope, now or datetime.now(timezone.utc), zone,
+                                   scenario_id=scenario_id, trigger=trigger)
             await self._commit(data)
             return attempt
 

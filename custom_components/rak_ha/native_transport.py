@@ -1,16 +1,20 @@
-"""Native HA transport restricted to a verified local HTTP listener.
+"""Native HA transport restricted to the existing local HTTP/HTTPS listener.
 
-No persistent credential, custom YAML writer, arbitrary URL,
-service or full HA lifecycle operation. A real authenticated administrator
-must explicitly supply a temporary grant. The caller must enforce object
+No persistent token, custom YAML writer, arbitrary URL, service or full HA
+lifecycle operation. The production grant references an existing HA
+administrator session, which is checked on every operation. The caller must enforce object
 ownership and the phone's independent permissions before each operation.
 """
 import asyncio
 from dataclasses import dataclass
 import json
+from datetime import datetime, timezone
+from pathlib import Path
 from time import monotonic, time
 
-from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
+from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, Fingerprint
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from homeassistant.auth.models import TOKEN_TYPE_NORMAL
 from homeassistant.helpers import entity_registry as er
 
@@ -28,18 +32,19 @@ class NativeGrant:
     entry_id: str
     admin_id: str
     refresh_id: str
-    deadline: float
+    deadline: float | None
 
     @classmethod
-    def from_admin(cls, hass, entry_id, user, refresh_id):
+    def from_admin(cls, hass, entry_id, user, refresh_id, *, persistent=False):
         if not user.is_active or not user.is_admin or not refresh_id:
             raise OwnershipError("Native authorization unavailable")
-        grant = cls(entry_id, user.id, refresh_id, monotonic() + GRANT_SECONDS)
+        grant = cls(entry_id, user.id, refresh_id,
+                    None if persistent else monotonic() + GRANT_SECONDS)
         grant.refresh(hass)
         return grant
 
     def refresh(self, hass):
-        if monotonic() >= self.deadline:
+        if self.deadline is not None and monotonic() >= self.deadline:
             raise OwnershipError("Native authorization unavailable")
         refresh = hass.auth.async_get_refresh_token(self.refresh_id)
         if (refresh is None or refresh.user.id != self.admin_id
@@ -63,17 +68,29 @@ def scenario_uuid(key):
 
 
 def native_base(hass):
-    """Only HA's existing local HTTP listener. Direct HA TLS is unsupported
-    here; never turn off TLS verification or fall back to another listener.
-    """
+    """Only the existing HA listener, never a caller-selected URL."""
     http = hass.http
     hosts = http.server_host
     port = http.server_port
-    if (http.ssl_certificate is not None or http.context is not None
+    tls = http.ssl_certificate is not None
+    if (tls != (http.context is not None)
             or (hosts is not None and not any(host in ("127.0.0.1", "0.0.0.0") for host in hosts))
             or type(port) is not int or not 1 <= port <= 65535):
         raise OwnershipError("Native local transport unavailable")
-    return f"http://127.0.0.1:{port}"
+    return f"{'https' if tls else 'http'}://127.0.0.1:{port}"
+
+
+def certificate_fingerprint(path):
+    """Trust only the configured HA leaf certificate, not a network peer."""
+    with Path(path).open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("HA certificate too large")
+    cert = x509.load_pem_x509_certificate(raw)
+    now = datetime.now(timezone.utc)
+    if not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
+        raise ValueError("HA certificate not valid now")
+    return cert.fingerprint(hashes.SHA256())
 
 
 class LoopbackNativeTransport:
@@ -93,13 +110,23 @@ class LoopbackNativeTransport:
     async def _request(self, method, path, *, body=None, missing=False):
         refresh = self._refresh()
         try:
+            tls = {}
+            if self.base.startswith("https://"):
+                certificate = self.hass.http.ssl_certificate
+                pin = await self.hass.async_add_executor_job(certificate_fingerprint, certificate)
+                if self.hass.http.ssl_certificate != certificate:
+                    raise OwnershipError("HA TLS configuration changed")
+                tls["ssl"] = Fingerprint(pin)
+                # Revalidate the live administrator and phone after I/O.
+                refresh = self._refresh()
             token = self.hass.auth.async_create_access_token(refresh, "127.0.0.1")
-            # No redirects or environment proxy. Never return credentials.
+            # No redirects, environmental proxy or HTTPS downgrade. aiohttp
+            # verifies the configured leaf pin before sending HTTP headers.
             async with ClientSession(trust_env=False, cookie_jar=DummyCookieJar(),
                                      timeout=ClientTimeout(total=10)) as client:
                 async with client.request(method, self.base + path, json=body,
                                           headers={"Authorization": "Bearer " + token},
-                                          allow_redirects=False) as response:
+                                          allow_redirects=False, **tls) as response:
                     if response.status == 404 and missing:
                         self._refresh()
                         return None

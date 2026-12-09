@@ -8,7 +8,9 @@ from uuid import uuid4
 from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety, automatic_motion_reason, automatic_source_reason
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from custom_components.rak_ha.guarded_action import native_trigger_matches, run_native_start
+from custom_components.rak_ha.guarded_action import native_trigger_matches, plain_native_config, run_native_start
+from custom_components.rak_ha.native_scenarios import action_matches
+from homeassistant.util.yaml.loader import parse_yaml
 from custom_components.rak_ha.execution import ExecutionLedger, ExecutionError, vehicle_scope
 from custom_components.rak_ha.scenarios import InvalidScenario, validate_scenario, conditions_met
 
@@ -104,7 +106,20 @@ class Commands(IsolatedAsyncioTestCase):
                   "ignition": {"value": False, "quality": "unverified"},
                   "connection": {"value": True, "quality": "unverified"}}
         self.assertIsNone(automatic_source_reason({"fields": fields}, "start"))
-        self.assertEqual(automatic_source_reason({"fields": fields}, "stop"), "remote_start_context_unavailable")
+        self.assertEqual(automatic_source_reason({"fields": fields}, "stop"), "engine_not_running")
+        fields["rpm"]["value"] = 500
+        self.assertEqual(automatic_source_reason({"fields": fields}, "stop"), "vehicle_not_locked")
+        fields["central_lock"] = {"value": False, "quality": "unverified"}
+        self.assertEqual(automatic_source_reason({"fields": fields}, "stop"), "guard_not_enabled")
+        fields["guard"] = {"value": True, "quality": "unverified"}
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "stop"))
+        for field, bad in (("rpm", 0), ("speed", 1), ("speed", None),
+                           ("central_lock", True), ("central_lock", None), ("guard", False),
+                           ("guard", None), ("connection", False)):
+            changed = deepcopy(fields)
+            changed[field]["value"] = bad
+            self.assertIsNotNone(automatic_source_reason({"fields": changed}, "stop"))
+        fields["rpm"]["value"] = 0
         fields["connection"]["value"] = False
         self.assertEqual(automatic_source_reason({"fields": fields}, "start"), "connection_unavailable")
 
@@ -125,6 +140,45 @@ class Commands(IsolatedAsyncioTestCase):
         hass.services.async_call.assert_awaited_once()
         self.assertEqual(self.ledger.journal(self.scope)[-1]["status"], "blocked")
 
+    async def test_native_stop_reservation_does_not_consume_start_quota(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
+        identifier = str(uuid4())
+        spec = {"action": "stop", "trigger": {"type": "time"}}
+        await run_native_start(hass, self.ledger, self.scope, identifier, spec,
+                               lambda: (None, "button.synthetic_cancel"))
+        hass.services.async_call.assert_awaited_once_with("button", "press",
+            {"entity_id": "button.synthetic_cancel"}, blocking=True)
+        self.assertEqual(self.ledger._data["vehicles"][self.scope]["starts"], [])
+        row = self.ledger.journal(self.scope)[0]
+        self.assertEqual((row["action"], row["origin"], row["status"], row["scenario_id"]),
+                         ("stop", "automatic", "sent", identifier))
+        await self.ledger.async_reserve_auto_start(self.scope)
+        self.assertEqual(len(self.ledger._data["vehicles"][self.scope]["starts"]), 1)
+
+    async def test_native_stop_rechecks_after_durable_reservation(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
+        checks = iter([(None, "button.synthetic_cancel"), ("vehicle_moving", None)])
+        with self.assertRaises(Exception):
+            await run_native_start(hass, self.ledger, self.scope, str(uuid4()),
+                {"action": "stop", "trigger": {"type": "time"}}, lambda: next(checks))
+        hass.services.async_call.assert_not_awaited()
+        self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "blocked")
+
+    async def test_native_stop_interval_once_per_window(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        from custom_components.rak_ha.execution import LimitDenied
+        now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+        identifier = str(uuid4())
+        rule = {"type": "interval", "minutes": 5, "start": "10:00", "end": "14:00",
+                "weekdays": [now.weekday()]}
+        await self.ledger.async_reserve_auto_stop(self.scope, scenario_id=identifier,
+                                                  trigger=rule, now=now)
+        with self.assertRaises(LimitDenied):
+            await self.ledger.async_reserve_auto_stop(self.scope, scenario_id=identifier,
+                trigger=rule, now=now + timedelta(minutes=5))
+
     async def test_native_movement_blocks_without_reservation(self):
         self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
         hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
@@ -133,6 +187,34 @@ class Commands(IsolatedAsyncioTestCase):
                 {"action": "start", "trigger": {"type": "time"}}, lambda: ("vehicle_moving", None))
         hass.services.async_call.assert_not_awaited()
         self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "blocked")
+
+    async def test_loaded_yaml_normalizes_without_relaxing_ownership(self):
+        identifier = str(uuid4())
+        config = parse_yaml(f"""
+id: rak_ha_{identifier}
+alias: Synthetic automation
+triggers:
+  - trigger: time
+    at: "08:00:00"
+    weekday: [mon]
+conditions: []
+actions:
+  - action: rak_ha.execute_scenario
+    data:
+      scenario_id: {identifier}
+      operation: start
+mode: single
+""")
+        plain = plain_native_config(config)
+        self.assertIs(type(plain), dict)
+        self.assertIs(type(plain["actions"]), list)
+        self.assertIs(type(plain["actions"][0]), dict)
+        self.assertTrue(action_matches(plain, identifier))
+        self.assertFalse(action_matches(plain, str(uuid4())))
+        plain["actions"][0]["data"]["extra"] = True
+        self.assertFalse(action_matches(plain, identifier))
+        self.assertIsNone(plain_native_config({"a": {1: "not a string key"}}))
+        self.assertIsNone(plain_native_config({"a": float("nan")}))
 
     async def test_native_trace_denies_forced_run(self):
         entity = "automation.synthetic"

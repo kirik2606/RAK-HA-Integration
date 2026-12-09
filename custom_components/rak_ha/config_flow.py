@@ -7,7 +7,9 @@ from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID
 from homeassistant.helpers import selector
 from homeassistant.helpers.http import current_request
 
-from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
+from . import (PAIRING_RUNTIME, SECURITY_RUNTIME, EXECUTION_RUNTIME,
+               SCENARIO_RUNTIME, RECOVERY_RUNTIME, active_binding)
+from .recovery import RecoveryError
 from .pairing import PairingError
 from .native_management import grant_management, revoke_management
 from .scenario_ownership import OwnershipError
@@ -18,6 +20,15 @@ from .addresses import valid_address
 from .network_policy import trusted_admin_context
 from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN, CONF_AUTONOMOUS_ALLOWED
 from .vehicles import discover
+
+
+# HA translation keys cannot contain dots. Keep the public permission
+# contract unchanged and map the native options selector explicitly.
+PERMISSION_OPTIONS = {permission.replace(".", "_"): permission for permission in PERMISSIONS}
+
+
+def selected_permissions(values):
+    return [PERMISSION_OPTIONS[value] for value in values]
 
 
 def address_fields(defaults=None):
@@ -110,13 +121,72 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     @staticmethod
     def _permissions():
         return selector.SelectSelector(selector.SelectSelectorConfig(
-            options=sorted(PERMISSIONS), multiple=True,
+            options=sorted(PERMISSION_OPTIONS), multiple=True,
             translation_key="permissions"))
 
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous", "recovery", "rotate_key"])
+
+    async def async_step_recovery(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        if gate is None or not gate.initialized:
+            return self.async_abort(reason="recovery_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            else:
+                try:
+                    if user_input.get("hold") is True:
+                        await gate.async_pause()
+                        pairing = self._pairing()
+                        if pairing is not None:
+                            for entry in self.hass.config_entries.async_entries(DOMAIN):
+                                await pairing.cancel_entry(entry.entry_id)
+                        return self.async_abort(reason="recovery_paused")
+                    if user_input.get("hold") is False:
+                        await gate.async_resume(
+                            self._runtime(), self.hass.data.get(EXECUTION_RUNTIME),
+                            self.hass.data.get(SCENARIO_RUNTIME))
+                        return self.async_abort(reason="recovery_resumed")
+                except RecoveryError:
+                    return self.async_abort(reason="recovery_unavailable")
+        return self.async_show_form(
+            step_id="recovery", errors=errors,
+            data_schema=probatio.Schema({
+                probatio.Required("hold", default=gate.paused): selector.BooleanSelector(),
+                probatio.Required("confirm", default=False): selector.BooleanSelector(),
+            }))
+
+    async def async_step_rotate_key(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        if gate is None or not gate.paused:
+            return self.async_abort(reason="recovery_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            else:
+                try:
+                    await gate.async_rotate_key(self._runtime(), self._pairing())
+                    return self.async_abort(reason="key_rotated")
+                except RecoveryError:
+                    return self.async_abort(reason="recovery_unavailable")
+        return self.async_show_form(
+            step_id="rotate_key", errors=errors,
+            data_schema=probatio.Schema({
+                probatio.Required("confirm", default=False): selector.BooleanSelector(),
+            }))
 
     async def async_step_native_management(self, user_input=None):
         admin = self._admin()
@@ -130,16 +200,16 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                     step_id="native_management", errors={"confirm": "confirmation_required"},
                     data_schema=self._management_schema())
             entry_id = self.config_entry.entry_id
-            if user_input.get("allow") is False:
-                revoke_management(self.hass, entry_id)
-                return self.async_abort(reason="native_management_revoked")
             request = current_request.get()
             try:
+                if user_input.get("allow") is False:
+                    await revoke_management(self.hass, entry_id)
+                    return self.async_abort(reason="native_management_revoked")
                 # The actual HA auth middleware supplies this refresh ID.
                 # Never accept a token or ID from options/phone input.
-                grant_management(self.hass, entry_id, admin,
-                                 request.get(KEY_HASS_REFRESH_TOKEN_ID))
-            except OwnershipError:
+                await grant_management(self.hass, entry_id, admin,
+                                       request.get(KEY_HASS_REFRESH_TOKEN_ID))
+            except (OwnershipError, SecurityStorageError):
                 return self.async_abort(reason="native_management_unavailable")
             return self.async_abort(reason="native_management_granted")
         return self.async_show_form(step_id="native_management", data_schema=self._management_schema())
@@ -156,13 +226,17 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
             return self.async_abort(reason="admin_required")
         if not self._trusted_admin():
             return self.async_abort(reason="secure_admin_required")
-        if not self._available():
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        paused = bool(gate is not None and gate.paused)
+        if not self._available() and not paused:
             return self.async_abort(reason="security_unavailable")
         errors = {}
         if user_input is not None:
             if user_input.get("confirm") is not True:
                 errors["confirm"] = "confirmation_required"
             elif type(user_input.get("allow")) is bool:
+                if paused and user_input["allow"]:
+                    return self.async_abort(reason="recovery_unavailable")
                 return self.async_create_entry(
                     title="", data={**self.config_entry.options,
                                     CONF_AUTONOMOUS_ALLOWED: user_input["allow"]})
@@ -218,7 +292,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         self.config_entry.entry_id,
                         self.config_entry.options.get(CONF_LOCAL_URL, ""),
                         self.config_entry.options.get(CONF_EXTERNAL_URL, ""),
-                        user_input.get("permissions", []),
+                        selected_permissions(user_input.get("permissions", [])),
                     )
                     self._pair_admin = admin.id
                 except (PairingError, SecurityStorageError):
@@ -304,12 +378,12 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         ok = await runtime.async_revoke(client_id, entry_id)
                     else:
                         ok = await runtime.async_change_permissions(
-                            client_id, entry_id, user_input.get("permissions", []))
+                            client_id, entry_id, selected_permissions(user_input.get("permissions", [])))
                 except SecurityStorageError:
                     return self.async_abort(reason="security_unavailable")
                 return self.async_abort(reason="phone_saved" if ok else "phone_unavailable")
         return self.async_show_form(step_id="phone", errors=errors, data_schema=probatio.Schema({
-            probatio.Required("permissions", default=list(clients[client_id])): self._permissions(),
+            probatio.Required("permissions", default=[p.replace(".", "_") for p in clients[client_id]]): self._permissions(),
             probatio.Required("revoke", default=False): selector.BooleanSelector(),
             probatio.Required("confirm", default=False): selector.BooleanSelector(),
         }))

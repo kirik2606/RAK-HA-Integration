@@ -5,6 +5,7 @@ Internal registration and revocation only; no external endpoints.
 from asyncio import Lock
 from copy import deepcopy
 from pathlib import Path
+import re
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
@@ -38,8 +39,20 @@ def canonical_uuid(value):
 def validate(data):
     """Strictly validate the initial schema; reject unknown versions/fields."""
     try:
-        if not isinstance(data, dict) or set(data) != {"server_id", "private_key", "clients"}:
+        base = {"server_id", "private_key", "clients"}
+        if not isinstance(data, dict) or set(data) not in (base, base | {"native_grants"}):
             raise ValueError
+        grants = data.get("native_grants", {})
+        if type(grants) is not dict:
+            raise ValueError
+        for entry_id, row in grants.items():
+            if (not isinstance(entry_id, str) or not 1 <= len(entry_id) <= 128
+                    or type(row) is not dict or set(row) != {"grant_id", "admin_id", "refresh_id"}):
+                raise ValueError
+            canonical_uuid(row["grant_id"])
+            if any(not isinstance(row[k], str) or not re.fullmatch(r"[a-f0-9]{32}", row[k])
+                   for k in ("admin_id", "refresh_id")):
+                raise ValueError
         canonical_uuid(data["server_id"])
         private = serialization.load_pem_private_key(data["private_key"].encode("ascii"), password=None)
         if not isinstance(private, ec.EllipticCurvePrivateKey) or not isinstance(private.curve, ec.SECP256R1):
@@ -102,6 +115,7 @@ def generate():
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption()).decode("ascii"),
         "clients": {},
+        "native_grants": {},
     }
 
 
@@ -235,6 +249,45 @@ class SecurityStore:
             for client_id, client in self._data["clients"].items()
             if client["entry_id"] == entry_id and not client["revoked"]
         }
+
+    def native_grant(self, entry_id):
+        """Private HA-session reference, never returned to a phone."""
+        if self._data is None:
+            return None
+        row = self._data.get("native_grants", {}).get(entry_id)
+        return (row["grant_id"], row["admin_id"], row["refresh_id"]) if row else None
+
+    async def async_set_native_grant(self, entry_id, admin_id=None, refresh_id=None):
+        """Persist/revoke explicit delegation; no HA token material stored."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            data = deepcopy(self._data)
+            grants = data.setdefault("native_grants", {})
+            if admin_id is None and refresh_id is None:
+                if entry_id not in grants:
+                    return
+                del grants[entry_id]
+            else:
+                grants[entry_id] = {"grant_id": str(uuid4()), "admin_id": admin_id,
+                                    "refresh_id": refresh_id}
+            validate(data)
+            await self._commit(data)
+
+    async def async_rotate_key(self):
+        """Trusted recovery operation: preserve identity and revoke all clients."""
+        async with self.lock:
+            if self._data is None:
+                raise SecurityStorageError("Security state unavailable")
+            data = deepcopy(self._data)
+            key = ec.generate_private_key(ec.SECP256R1())
+            data["private_key"] = key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption()).decode("ascii")
+            for client in data["clients"].values():
+                client["revoked"] = True
+            data["native_grants"] = {}
+            await self._commit(data)
 
     async def async_change_permissions(self, client_id, entry_id, permissions):
         """Internal administrator operation. Revoked clients cannot be restored."""

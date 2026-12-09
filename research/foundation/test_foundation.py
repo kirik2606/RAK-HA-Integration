@@ -204,9 +204,9 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert empty["type"] == "abort" and empty["reason"] == "no_phones"
     pair = menu(admin, entry, "pair")
     assert pair["type"] == "form" and pair["step_id"] == "pair", (pair["type"], pair.get("reason"))
-    bad = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": False}, OPTIONS)
+    bad = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": False}, OPTIONS)
     assert bad["errors"]["trusted"] == "trusted_required"
-    form = submit(admin, bad, {"permissions": ["vehicle.read"], "trusted": True}, OPTIONS)
+    form = submit(admin, bad, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
     assert form["step_id"] == "confirm"
     fields = {f["name"]: f for f in form["data_schema"]}
     qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
@@ -228,7 +228,7 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert len(choices) == 1
     client = choices[0]["value"]
     phone = submit(admin, phones, {"client": client}, OPTIONS)
-    changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.history"],
+    changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
                                     "revoke": False, "confirm": True}, OPTIONS)
     assert changed["reason"] == "phone_saved"
     assert container_python(
@@ -384,11 +384,43 @@ def test_native_autonomous_start(admin, entry, label):
             "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
             "if r.get('scenario_id')==" + repr(key.removeprefix("rak_ha_")) + "))")
     def await_status(expected):
+        observed = ""
         for _ in range(40):
-            if status() == expected:
+            observed = status()
+            if observed == expected:
                 return
             time.sleep(0.25)
-        raise AssertionError("Native action did not produce expected journal outcome")
+        # Report only closed-set information from the disposable HA.
+        # Do not dump trace variables, config, state attributes or logs;
+        # these may contain credentials or private data in other contexts.
+        _, state = request("GET", "/api/states/" + entity, token=admin)
+        state = state if isinstance(state, dict) else {}
+        attributes = state.get("attributes", {})
+        print("Native action diagnostic: enabled=" + str(state.get("state") == "on")
+              + ", last_triggered_present=" + str(bool(attributes.get("last_triggered"))),
+              flush=True)
+        logs = subprocess.run(["docker", "logs", "--tail", "300", CONTAINER],
+                              capture_output=True, text=True, timeout=30)
+        messages = logs.stdout + logs.stderr
+        known_errors = (
+            "RAK HA scenario unavailable",
+            "RAK HA execution blocked: autonomous permission not granted",
+            "RAK HA execution blocked: unsupported native configuration",
+            "RAK HA execution blocked: operation mismatch",
+            "RAK HA execution blocked: native trigger required",
+            "RAK HA execution blocked: busy",
+            "RAK HA execution blocked: vehicle_moving",
+            "RAK HA execution blocked: motion_unknown",
+            "RAK HA execution blocked: start limit",
+            "RAK HA execution blocked: changed state",
+            "RAK HA execution ledger unavailable",
+            "RAK HA command outcome unknown",
+        )
+        for message in known_errors:
+            if message in messages:
+                print("Native action diagnostic: " + message, flush=True)
+        raise AssertionError(
+            f"Native action journal mismatch: expected {expected!r}, observed {observed!r}")
     # Real HA trigger fires while moving and is independently vetoed.
     set_sensor(rpm, 0, "RPM")
     await_status("blocked")
@@ -413,6 +445,167 @@ def test_native_autonomous_start(admin, entry, label):
     grant = menu(admin, entry, "autonomous")
     assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
     print("PASS: actual native HA trigger, moving veto, reported zero, one synthetic start, durable limit", flush=True)
+
+
+def test_native_autonomous_stop(admin, entry, label):
+    """Only HA-native conditions and a disposable cancellation counter."""
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile", operation="stop")["result"]
+    key = compiled["id"]
+    path = "/api/config/automation/config/" + key
+    stem = label.replace("-", "_")
+    rpm = "sensor." + stem + "_rpm"
+    speed = "sensor." + stem + "_speed"
+    guard = "binary_sensor." + stem + "_guard"
+    lock = "binary_sensor." + stem + "_central_lock"
+    def set_state(entity, value, unit=None):
+        attrs = {} if unit is None else {"unit_of_measurement": unit}
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": str(value), "attributes": attrs})
+    set_state(rpm, 20, "RPM")
+    set_state(speed, 1, "km/h")
+    set_state(guard, "on")
+    set_state(lock, "off")
+    compiled["triggers"] = [{"trigger": "numeric_state", "entity_id": rpm, "above": 100}]
+    expect("POST", path, 200, token=admin, body=compiled)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert ws_call(admin, type="rak_ha_foundation_lab/ownership", operation="ack", config=saved)["result"]["owns"]
+    entity = current_entity(admin, key)["entity_id"]
+    expect("POST", "/api/services/automation/turn_on", 200, token=admin, body={"entity_id": entity})
+    initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+    # A direct action cannot evade native trigger/condition checks.
+    expect("POST", "/api/services/rak_ha/execute_scenario", (400, 500), token=admin,
+           body={"scenario_id": key.removeprefix("rak_ha_"), "operation": "stop"})
+    def trigger():
+        set_state(rpm, 20, "RPM")
+        set_state(rpm, 500, "RPM")
+    def no_press():
+        time.sleep(0.5)
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == initial
+    trigger()
+    no_press()
+    set_state(speed, "unknown", "km/h")
+    trigger()
+    no_press()
+    set_state(speed, 0, "km/h")
+    set_state(lock, "on")
+    trigger()
+    no_press()
+    set_state(lock, "off")
+    set_state(guard, "off")
+    trigger()
+    no_press()
+    set_state(guard, "on")
+    trigger()
+    expected = dict(initial)
+    name = label + ":autolaunch_off"
+    expected[name] = expected.get(name, 0) + 1
+    for _ in range(40):
+        if ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == expected:
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Native remote-start cancellation did not press its synthetic button")
+    for _ in range(40):
+        status = container_python(
+            "from pathlib import Path; import json; "
+            "d=json.loads(Path('/config/.storage/rak_ha.execution').read_bytes())['data']; "
+            "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
+            "if r.get('scenario_id')==" + repr(key.removeprefix("rak_ha_")) + " and r['action']=='stop'))")
+        if status == "sent":
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Cancellation journal did not record sent")
+    expect("DELETE", path, 200, token=admin)
+    await_entity(admin, key, present=False)
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    print("PASS: native HA remote-start cancellation, movement/unknown speed/lock/guard veto, exactly one synthetic button", flush=True)
+
+
+def test_known_restore_hold(admin, entry):
+    """Durable known-restore lock: no production restart or vehicle commands."""
+    flow = menu(admin, entry, "recovery")
+    denied = submit(admin, flow, {"hold": True, "confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    paused = submit(admin, denied, {"hold": True, "confirm": True}, OPTIONS)
+    assert paused["reason"] == "recovery_paused"
+    marker = "/config/.storage/rak_ha.recovery.pending"
+    assert container_python("from pathlib import Path; print(Path(" + repr(marker) + ").exists())") == "True"
+    def blocked():
+        diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]
+        assert not diag["binding_available"] and not diag["api_available"]
+        pair = menu(admin, entry, "pair")
+        assert pair["type"] == "abort" and pair["reason"] == "security_unavailable"
+        auto = menu(admin, entry, "autonomous")
+        assert submit(admin, auto, {"allow": True, "confirm": True}, OPTIONS)["reason"] == "recovery_unavailable"
+    blocked()
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    blocked()
+    subprocess.run(["docker", "restart", CONTAINER], check=True,
+                   capture_output=True, timeout=60)
+    await_restart(admin)
+    loaded(admin, "rak_ha")
+    loaded(admin, "prizrak")
+    blocked()
+    flow = menu(admin, entry, "recovery")
+    denied = submit(admin, flow, {"hold": False, "confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    resumed = submit(admin, denied, {"hold": False, "confirm": True}, OPTIONS)
+    assert resumed["reason"] == "recovery_resumed"
+    assert container_python("from pathlib import Path; print(Path(" + repr(marker) + ").exists())") == "False"
+    diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]
+    assert diag["binding_available"] and diag["api_available"]
+    print("PASS: known restore hold, fail closed across reload/restart, explicit admin review and verified resume", flush=True)
+
+
+def test_server_key_rotation(admin, entry):
+    """Actual HA admin flow, synthetic QR, no command or live car."""
+    assert menu(admin, entry, "rotate_key")["reason"] == "recovery_unavailable"
+    def new_qr():
+        pair = menu(admin, entry, "pair")
+        form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, OPTIONS)
+        fields = {f["name"]: f for f in form["data_schema"]}
+        qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
+        return form, qr
+    form, old = new_qr()
+    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
+                    invitation_id=old["invitation_id"], invitation=old["invitation"],
+                    server_id=old["server_id"])
+    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
+    grant = menu(admin, entry, "native_management")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["reason"] == "native_management_granted"
+    hold = menu(admin, entry, "recovery")
+    assert submit(admin, hold, {"hold": True, "confirm": True}, OPTIONS)["reason"] == "recovery_paused"
+    rotation = menu(admin, entry, "rotate_key")
+    denied = submit(admin, rotation, {"confirm": False}, OPTIONS)
+    assert denied["errors"]["confirm"] == "confirmation_required"
+    assert submit(admin, denied, {"confirm": True}, OPTIONS)["reason"] == "key_rotated"
+    assert menu(admin, entry, "phones")["reason"] == "no_phones"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']; "
+        "print(not d['native_grants'] and all(c['revoked'] for c in d['clients'].values()))"
+    ) == "True"
+    hold = menu(admin, entry, "recovery")
+    assert submit(admin, hold, {"hold": False, "confirm": True}, OPTIONS)["reason"] == "recovery_resumed"
+    form, new = new_qr()
+    assert new["server_id"] == old["server_id"]
+    assert new["server_public_key"] != old["server_public_key"]
+    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
+                    invitation_id=new["invitation_id"], invitation=new["invitation"],
+                    server_id=new["server_id"])
+    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
+    phones = menu(admin, entry, "phones")
+    choices = next(f for f in phones["data_schema"] if f["name"] == "client")["selector"]["select"]["options"]
+    assert len(choices) == 1
+    phone = submit(admin, phones, {"client": choices[0]["value"]}, OPTIONS)
+    assert submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, OPTIONS)["reason"] == "phone_saved"
+    print("PASS: server key rotation, global revocation, stable identity and new QR pairing", flush=True)
 
 
 def main():
@@ -460,7 +653,7 @@ def main():
     assert not any(s["entity_id"].startswith("rak_ha.") for s in states)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"] == {
-        "stage": "development_read_api", "binding_available": True, "pairing_available": True,
+        "stage": "api_v1", "binding_available": True, "pairing_available": True,
         "api_available": True, "commands_available": False, "scenarios_available": False,
     }
     # Separate persistent admin permission. It does not enable command
@@ -490,7 +683,10 @@ def main():
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
     test_native_autonomous_start(admin, entry, choices[0]["label"])
+    test_native_autonomous_stop(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
+    test_known_restore_hold(admin, entry)
+    test_server_key_rotation(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)

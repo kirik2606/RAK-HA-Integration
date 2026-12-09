@@ -132,7 +132,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     query = {"field": "speed", "start": start.isoformat(), "end": end.isoformat()}
     pair = menu(admin, entry, "pair")
     assert pair["type"] == "form", pair.get("reason")
-    form = submit(admin, pair, {"permissions": ["vehicle.read"], "trusted": True}, options)
+    form = submit(admin, pair, {"permissions": ["vehicle_read"], "trusted": True}, options)
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     # JVM client gets only the public key from the QR, never the additional
     # certificate used by the Python fixture. No invitation secret is sent.
@@ -202,7 +202,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.list")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.events"],
+        changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_events"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         initial = c.call("vehicle.subscribe", scope="state")["result"]
@@ -225,7 +225,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events", "scenario.read", "scenario.create", "scenario.delete", "scenario.control", "command.start"],
+        changed = submit(admin, phone, {"permissions": ["vehicle_location", "vehicle_history", "vehicle_events", "scenario_read", "scenario_create", "scenario_delete", "scenario_control", "command_start"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
@@ -321,10 +321,36 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert enabled["enabled"] is True and enabled["execution_available"] is False
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is True
+        assert not c.call("capabilities")["result"]["scenarios_available"]
+        autonomous = menu(admin, entry, "autonomous")
+        assert submit(admin, autonomous, {"allow": True, "confirm": True}, options)["type"] == "create_entry"
+        assert c.call("capabilities")["result"]["scenarios_available"]
+        assert c.call("scenario.get", scenario_id=identifier)["result"]["execution_available"] is True
+        autonomous = menu(admin, entry, "autonomous")
+        assert submit(admin, autonomous, {"allow": False, "confirm": True}, options)["type"] == "create_entry"
+        assert not c.call("capabilities")["result"]["scenarios_available"]
         assert c.call("scenario.disable", scenario_id=identifier)["result"]["enabled"] is False
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
+    # A config entry reload invalidates connections, not an explicit
+    # administrator grant tied to a still-valid HA auth session.
+    expect("POST", "/api/config/config_entries/entry/" + entry + "/reload", 200, token=admin)
+    for _ in range(60):
+        entries = expect("GET", "/api/config/config_entries/entry?domain=rak_ha", 200, token=admin)
+        if any(e["entry_id"] == entry and e["state"] == "loaded" for e in entries):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Entry did not reload")
+    # HA recreates the inner self-signed certificate on runtime reload.
+    # The long-term SPKI remains pinned to the original QR in channel().
+    production_certificate = ws_call(
+        admin, type="rak_ha_foundation_lab/certificate")["result"]["production_certificate"]
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
+        assert login(c, client)["ok"]
+        assert c.call("capabilities")["result"]["scenario_management_available"]
+        assert c.call("scenario.list")["result"]["scenarios"] == []
         grant = menu(admin, entry, "native_management")
         assert submit(admin, grant, {"allow": False, "confirm": True}, options)["reason"] == "native_management_revoked"
         assert not c.call("scenario.list")["ok"]

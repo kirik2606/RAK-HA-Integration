@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from math import isfinite
+import json
 
 import probatio
 
@@ -39,8 +40,43 @@ def native_definition(hass, identifier):
             or state.state != "on" or state.attributes.get("id") != key
             or entity is None or entity.unique_id != key):
         return None
-    config = entity.raw_config
-    return (entity_id, config) if type(config) is dict else None
+    # HA's YAML loader attaches source-location metadata to nested
+    # list/dict/string subclasses. The closed wire-model validator expects
+    # plain JSON values, as returned by the native configuration HTTP API.
+    # Convert only a bounded JSON-shaped native definition; never use the
+    # phone's configuration, evaluate templates, or relax action ownership.
+    if entity.raw_blueprint_inputs is not None:
+        return None
+    config = plain_native_config(entity.raw_config)
+    return (entity_id, config) if config is not None else None
+
+
+def plain_native_config(config):
+    if not isinstance(config, dict):
+        return None
+    try:
+        # Refuse non-string mapping keys, ambiguous/non-JSON scalar types,
+        # and nonfinite numbers rather than letting JSON coerce them.
+        def check(value, depth=0):
+            if depth > 16:
+                raise ValueError
+            if isinstance(value, dict):
+                if any(not isinstance(key, str) for key in value):
+                    raise ValueError
+                for item in value.values():
+                    check(item, depth + 1)
+            elif isinstance(value, list):
+                for item in value:
+                    check(item, depth + 1)
+            elif value is not None and not isinstance(value, (str, bool, int, float)):
+                raise ValueError
+        check(config)
+        encoded = json.dumps(config, allow_nan=False)
+        if len(encoded.encode("utf-8")) > 65536:
+            return None
+        return json.loads(encoded)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return None
 
 
 def native_trigger_matches(trace, entity_id, spec, resolver):
@@ -98,14 +134,16 @@ async def run_native_start(hass, ledger, scope, identifier, spec, check):
         if reason is not None:
             await ledger.async_record_blocked(scope, spec["action"], "automatic", scenario_id=identifier)
             raise HomeAssistantError("RAK HA execution blocked: " + reason)
-        if spec["action"] != "start":
+        action = spec["action"]
+        if action not in ("start", "stop"):
             raise HomeAssistantError("RAK HA execution blocked: unsupported automatic operation")
         trigger = spec["trigger"] if spec["trigger"]["type"] == "interval" else None
+        reserve = ledger.async_reserve_auto_start if action == "start" else ledger.async_reserve_auto_stop
         try:
-            attempt = await ledger.async_reserve_auto_start(scope, scenario_id=identifier, trigger=trigger)
+            attempt = await reserve(scope, scenario_id=identifier, trigger=trigger)
         except LimitDenied:
-            await ledger.async_record_blocked(scope, "start", "automatic", scenario_id=identifier)
-            raise HomeAssistantError("RAK HA execution blocked: start limit") from None
+            await ledger.async_record_blocked(scope, action, "automatic", scenario_id=identifier)
+            raise HomeAssistantError("RAK HA execution blocked: " + action + " limit") from None
         reason, current_target = check()
         if reason is not None or current_target != target:
             await ledger.async_finish(scope, attempt, "blocked")

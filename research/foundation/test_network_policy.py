@@ -155,6 +155,36 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.peers, ["127.0.0.2", "127.0.0.2", "203.0.113.10"])
         self.assertEqual(len(self.received), 3)
 
+    async def test_native_config_tls_pin_and_no_fallback(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+        from custom_components.rak_ha.native_transport import LoopbackNativeTransport
+        from custom_components.rak_ha.scenario_ownership import OwnershipError
+        key = "rak_ha_" + str(uuid4())
+        seen = []
+        async def handler(request):
+            seen.append(request.headers.get("Authorization"))
+            return web.json_response({"id": key})
+        app = web.Application()
+        app.router.add_get("/api/config/automation/config/" + key, handler)
+        url, _runner = await self.start(app, self.outer_server)
+        port = int(url.split(":")[2].split("/")[0])
+        http = SimpleNamespace(server_host=["127.0.0.1"], server_port=port,
+                               context=self.outer_server,
+                               ssl_certificate=str(Path(self.temp.name) / "outer.pem"))
+        hass = SimpleNamespace(http=http, async_add_executor_job=asyncio.to_thread,
+                               auth=SimpleNamespace(async_create_access_token=lambda *a: "synthetic-token"))
+        grant = SimpleNamespace(refresh=lambda _hass: object())
+        transport = LoopbackNativeTransport(hass, grant, lambda: True)
+        self.assertEqual(await transport.get(key), {"id": key})
+        self.assertEqual(seen, ["Bearer synthetic-token"])
+        with TemporaryDirectory() as wrong:
+            outer_tls(wrong)
+            http.ssl_certificate = str(Path(wrong) / "outer.pem")
+            with self.assertRaises(OwnershipError):
+                await transport.get(key)
+        self.assertEqual(seen, ["Bearer synthetic-token"])
+
     async def test_untrusted_or_missing_forwarded_data(self):
         for session, headers, expected in (
             (self.client, {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https"}, 400),

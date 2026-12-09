@@ -43,6 +43,18 @@ class TestPairing(unittest.IsolatedAsyncioTestCase):
         code = await self.pairing.prove(qr["invitation_id"], self.signature(qr, challenge), self.channel)
         return qr, code
 
+    async def test_persistent_management_grant_is_scoped_and_revocable(self):
+        admin, refresh = "a" * 32, "b" * 32
+        self.assertIsNone(self.store.native_grant("car-a"))
+        await self.store.async_set_native_grant("car-a", admin, refresh)
+        original = self.store.native_grant("car-a")
+        self.assertEqual(original[1:], (admin, refresh))
+        self.assertIsNone(self.store.native_grant("car-b"))
+        await self.store.async_set_native_grant("car-a", admin, refresh)
+        self.assertNotEqual(original[0], self.store.native_grant("car-a")[0])
+        await self.store.async_set_native_grant("car-a")
+        self.assertIsNone(self.store.native_grant("car-a"))
+
     async def test_approval_scope_and_revocation(self):
         qr, code = await self.verified()
         self.assertEqual(self.store._data["clients"], {})

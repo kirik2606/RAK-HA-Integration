@@ -29,8 +29,10 @@
           "addresses": "Connection addresses",
           "pair": "Pair a phone",
           "phones": "Manage phones",
-          "native_management": "Temporary scenario management",
-          "autonomous": "Autonomous scenarios"
+          "native_management": "Scenario management permission",
+          "autonomous": "Autonomous scenarios",
+          "recovery": "Backup recovery",
+          "rotate_key": "Rotate server key"
         }
       },
       "addresses": {
@@ -74,7 +76,7 @@
       },
       "native_management": {
         "title": "Authorize scenario management",
-        "description": "For five minutes, permit phones with the respective permissions to create, read and delete this vehicle’s native HA scenarios. This does not authorize autonomous execution. Revoked on unload, revocation or expiry.",
+        "description": "Allow phones with the respective permissions to manage this vehicle’s native HA scenarios until you revoke the grant or your HA administrator session ends. Autonomous execution is authorized separately.",
         "data": {
           "allow": "Allow (off to revoke)",
           "confirm": "Confirm"
@@ -86,6 +88,21 @@
         "data": {
           "allow": "Allow autonomous scenarios",
           "confirm": "Confirm"
+        }
+      },
+      "recovery": {
+        "title": "Recovery hold",
+        "description": "Blocks RAK HA access to all vehicles. Before resuming, reconcile restored permissions, revocations, scenarios and limits with current records. Leave the hold on if uncertain. Already submitted commands cannot be cancelled.",
+        "data": {
+          "hold": "Enable hold (off to resume)",
+          "confirm": "Confirm action; when resuming, records have been reviewed"
+        }
+      },
+      "rotate_key": {
+        "title": "Rotate server key",
+        "description": "Requires recovery hold. Revokes all phones and scenario management grants while preserving scenarios, journal and limits. Hold remains active; after review, pair again with a new QR and new phone key.",
+        "data": {
+          "confirm": "Confirm global phone revocation and key rotation"
         }
       }
     },
@@ -104,26 +121,46 @@
       "phone_unavailable": "Phone unavailable.",
       "phone_saved": "Changes saved.",
       "secure_admin_required": "Open HA through trusted HTTPS or directly on the local HA console to pair a phone.",
-      "native_management_granted": "Scenario management granted for five minutes.",
+      "native_management_granted": "Scenario management granted until revocation or the HA administrator session ends.",
       "native_management_revoked": "Scenario management grant revoked.",
-      "native_management_unavailable": "Native local HTTP transport or administrator session unavailable."
+      "native_management_unavailable": "Native local HTTP transport or administrator session unavailable.",
+      "recovery_paused": "Recovery hold enabled.",
+      "recovery_resumed": "Stores verified and recovery hold released.",
+      "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure.",
+      "key_rotated": "Key rotated. Recovery hold remains active."
     }
   },
   "selector": {
     "permissions": {
       "options": {
-        "vehicle.read": "Read telemetry",
-        "vehicle.history": "History",
-        "vehicle.events": "Events",
-        "vehicle.location": "Location",
-        "command.guard_on": "Arm",
-        "command.guard_off": "Disarm",
-        "command.start": "Start engine",
-        "command.stop": "Stop engine",
-        "scenario.read": "View scenarios",
-        "scenario.create": "Create scenarios",
-        "scenario.delete": "Delete scenarios",
-        "scenario.control": "Enable and disable scenarios"
+        "vehicle_read": "Read telemetry",
+        "vehicle_history": "History",
+        "vehicle_events": "Events",
+        "vehicle_location": "Location",
+        "command_guard_on": "Arm",
+        "command_guard_off": "Disarm",
+        "command_start": "Start engine",
+        "command_stop": "Stop engine",
+        "scenario_read": "View scenarios",
+        "scenario_create": "Create scenarios",
+        "scenario_delete": "Delete scenarios",
+        "scenario_control": "Enable and disable scenarios"
+      }
+    }
+  },
+  "services": {
+    "execute_scenario": {
+      "name": "Execute protected scenario action",
+      "description": "For a native trigger of an owned automation only. Direct service calls do not authorize a vehicle command.",
+      "fields": {
+        "scenario_id": {
+          "name": "Scenario UUID",
+          "description": "Identifier of the automation owned by the bound vehicle."
+        },
+        "operation": {
+          "name": "Operation",
+          "description": "Remote start or native remote-start cancellation."
+        }
       }
     }
   }

@@ -81,9 +81,13 @@ class GatewayView(HomeAssistantView):
         from .native_management import management_adapter
         return management_adapter(self.hass, session, permission)
 
+    def autonomous_available(self, session):
+        from .native_management import session_autonomous_ready
+        return session_autonomous_ready(self.hass, session)
+
     async def tls_context(self, store):
         async with self._cert_lock:
-            identity = store.identity()[0]
+            identity = store.identity()
             current = self._certificate
             if (current is None or current[0] is not store
                     or current[1] != identity or monotonic() >= current[2]):
@@ -113,24 +117,32 @@ class GatewayView(HomeAssistantView):
             return web.Response(status=429)
         try:
             try:
+                identity = store.identity()
                 context, _pem = await self.tls_context(store)
             except SecurityStorageError:
                 return web.Response(status=503)
-            if not self.live(store, pairing):
+
+            def live_connection():
+                # A rotated key must invalidate even an idle, unpaired
+                # connection established under the previous certificate.
+                return self.live(store, pairing) and store.identity() == identity
+
+            if not live_connection():
                 return web.Response(status=503)
             await ws.prepare(request)
             try:
                 async with asyncio.timeout(300):
                     await serve_encrypted(
                         Tunnel(ws, context), pairing, store,
-                        lambda entry: self.live(store, pairing) and active_binding(self.hass, entry),
-                        live=lambda: self.live(store, pairing),
+                        lambda entry: live_connection() and active_binding(self.hass, entry),
+                        live=live_connection,
                         telemetry=Telemetry(self.hass),
                         history=History(self.hass),
                         journal=Journal(self.hass),
                         scenarios=self.scenario_adapter,
                         command_inspection=CommandInspection(self.hass),
                         generation=lambda entry: binding_generation(self.hass, entry),
+                        autonomous_available=self.autonomous_available,
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):

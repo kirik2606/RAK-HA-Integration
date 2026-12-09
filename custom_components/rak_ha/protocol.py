@@ -113,12 +113,13 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
         self.journal = journal
         self.scenarios = scenarios
+        self.autonomous_available = autonomous_available
         self.command_inspection = command_inspection
         self.store = store
         self.session = ConnectionSession(store, binding_valid, generation=generation)
@@ -195,6 +196,7 @@ class Protocol:
                     self.scenarios(self.session, permission) is not None
                     for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
                     if self.session.permits(permission))
+                result["scenarios_available"] = self.autonomous_available(self.session)
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
                 result["events_available"] = (
@@ -298,9 +300,10 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection, generation)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios,
+                        command_inspection, generation, autonomous_available)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

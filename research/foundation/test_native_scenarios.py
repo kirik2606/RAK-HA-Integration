@@ -14,7 +14,7 @@ class NativeTests(unittest.TestCase):
                 "action": "start"}
 
     def resolve(self, field):
-        return ("binary_sensor." if field == "ignition" else "sensor.") + "synthetic_" + field
+        return ("binary_sensor." if field in ("ignition", "guard", "central_lock") else "sensor.") + "synthetic_" + field
 
     def test_native_shape(self):
         key = str(uuid4())
@@ -45,6 +45,46 @@ class NativeTests(unittest.TestCase):
         config["conditions"][0]["value_template"] = "{{ true }}"
         with self.assertRaises(InvalidScenario):
             logical_spec(config, key, self.resolve)
+
+    def test_stop_conditions_are_mandatory_and_outside_user_tree(self):
+        spec = self.spec()
+        spec["action"] = "stop"
+        # The reverse compiler canonicalizes boolean ne true to eq false.
+        spec["conditions"]["children"][1] = {
+            "field": "ignition", "operator": "eq", "value": False}
+        spec["conditions"]["group"] = "or"
+        key = str(uuid4())
+        config = compile_native(spec, key, 0, self.resolve)
+        mandatory = config["conditions"][0]
+        self.assertEqual(mandatory["condition"], "and")
+        self.assertEqual(mandatory["conditions"][0], {
+            "condition": "numeric_state", "entity_id": "sensor.synthetic_rpm", "above": 0})
+        self.assertEqual(mandatory["conditions"][1]["state"], "off")
+        self.assertEqual(mandatory["conditions"][2]["state"], "on")
+        self.assertIn("float(default=none) == 0",
+                      mandatory["conditions"][3]["value_template"])
+        self.assertEqual(config["conditions"][1]["condition"], "or")
+        self.assertEqual(logical_spec(config, key, self.resolve), spec)
+        config["conditions"][0]["conditions"][2]["state"] = "off"
+        with self.assertRaises(InvalidScenario):
+            logical_spec(config, key, self.resolve)
+        config = compile_native(spec, key, 0, self.resolve)
+        config["conditions"].pop(0)
+        with self.assertRaises(InvalidScenario):
+            logical_spec(config, key, self.resolve)
+
+    def test_stop_interval_roundtrip(self):
+        spec = self.spec()
+        spec["action"] = "stop"
+        # The reverse compiler canonicalizes boolean ne true to eq false.
+        spec["conditions"]["children"][1] = {
+            "field": "ignition", "operator": "eq", "value": False}
+        spec["trigger"] = {"type": "interval", "minutes": 10,
+                           "start": "22:00", "end": "06:00", "weekdays": [0]}
+        key = str(uuid4())
+        config = compile_native(spec, key, 0, self.resolve)
+        self.assertEqual(len(config["conditions"]), 3)
+        self.assertEqual(logical_spec(config, key, self.resolve), spec)
 
     def test_native_state_and_numeric_triggers(self):
         for trigger in (
