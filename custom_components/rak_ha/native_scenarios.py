@@ -85,6 +85,22 @@ def parse_interval_id(identifier):
             "weekdays": [int(day) for day in days]}
 
 
+def stop_conditions(entity):
+    """Mandatory HA-native conditions outside the user's AND/OR tree.
+
+    These are the observed HA values, not proof of actual locked/parked state
+    or that engine control has not been handed over to the driver.
+    """
+    speed = entity("speed")
+    return {"condition": "and", "conditions": [
+        {"condition": "numeric_state", "entity_id": entity("rpm"), "above": 0},
+        {"condition": "state", "entity_id": entity("central_lock"), "state": "off"},
+        {"condition": "state", "entity_id": entity("guard"), "state": "on"},
+        {"condition": "template", "value_template":
+            "{{ states('" + speed + "') | float(default=none) == 0 }}"},
+    ]}
+
+
 def compile_native(spec, scenario_id, existing_count, resolver):
     """Return one disabled native automation. No external I/O or execution."""
     validate_scenario(spec, existing_count)
@@ -116,6 +132,8 @@ def compile_native(spec, scenario_id, existing_count, resolver):
     if kind in ("transition", "threshold") and trigger["hold_seconds"]:
         native["for"] = {"seconds": trigger["hold_seconds"]}
     conditions = [] if spec["conditions"] is None else [condition(spec["conditions"], entity)]
+    if spec["action"] == "stop":
+        conditions.insert(0, stop_conditions(entity))
     if gate is not None:
         conditions.insert(0, gate)
     return {"id": key, "alias": spec["name"], "triggers": [native],
@@ -188,7 +206,7 @@ def logical_spec(config, scenario_id, resolver):
     try:
         triggers = config["triggers"]
         conditions = config["conditions"]
-        if type(triggers) is not list or len(triggers) != 1 or type(conditions) is not list or len(conditions) > 2:
+        if type(triggers) is not list or len(triggers) != 1 or type(conditions) is not list or len(conditions) > 3:
             raise InvalidScenario("Unsupported native structure")
         trigger = triggers[0]
         kind = trigger["trigger"]
@@ -216,6 +234,11 @@ def logical_spec(config, scenario_id, resolver):
                        "direction": direction, "value": trigger[direction], "hold_seconds": hold}
         else:
             raise InvalidScenario("Unsupported native trigger")
+        if config["actions"][0]["data"]["operation"] == "stop":
+            if not conditions or conditions[0] != stop_conditions(
+                    lambda key: cv.entity_id(resolver(key))):
+                raise InvalidScenario("Mandatory stop conditions missing or changed")
+            conditions = conditions[1:]
         if len(conditions) > 1:
             raise InvalidScenario("Unsupported native conditions")
         spec = {"name": config["alias"], "trigger": logical,
