@@ -18,6 +18,7 @@ from .transport import TransportError
 from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
+from .scenario_ownership import OwnershipError
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -37,6 +38,11 @@ _OPERATIONS = {
     "vehicle.unsubscribe": set(),
     "command.status": {"action", "attempt_id"},
     "scenario.results": {"before"},
+    "scenario.list": set(),
+    "scenario.create": {"spec"},
+    "scenario.delete": {"scenario_id", "confirm"},
+    "scenario.disable": {"scenario_id"},
+    "scenario.enable": {"scenario_id"},
     "session.close": set(),
 }
 
@@ -58,6 +64,14 @@ def _reject_constant(_value):
     raise ProtocolError("Invalid constant")
 
 
+def valid_argument(key, value):
+    if key == "spec":
+        return type(value) is dict
+    if key == "confirm":
+        return type(value) is bool
+    return isinstance(value, str) and len(value) <= 512
+
+
 def decode_request(raw):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_REQUEST_BYTES:
         raise ProtocolError("Invalid request size")
@@ -71,8 +85,7 @@ def decode_request(raw):
         if (not isinstance(op, str) or op not in _OPERATIONS
                 or type(rid) is not int or not 1 <= rid <= 2147483647
                 or set(value) != {"id", "op"} | _OPERATIONS[op]
-                or any(not isinstance(value[k], str) or len(value[k]) > 512
-                       for k in _OPERATIONS[op])):
+                or any(not valid_argument(k, value[k]) for k in _OPERATIONS[op])):
             raise ValueError
         return value
     except (ValueError, TypeError, RecursionError, UnicodeError) as error:
@@ -93,11 +106,12 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
         self.journal = journal
+        self.scenarios = scenarios
         self.store = store
         self.session = ConnectionSession(store, binding_valid)
         self.channel = secrets.token_bytes(32)
@@ -205,6 +219,23 @@ class Protocol:
                 if self.journal is None:
                     raise TelemetryUnavailable
                 result = self.journal.command_status(self.session, request["action"], request["attempt_id"])
+            elif op in ("scenario.list", "scenario.create", "scenario.delete",
+                        "scenario.disable", "scenario.enable"):
+                # The provider is supplied by trusted server code only.
+                adapter = self.scenarios()
+                if adapter is None:
+                    raise OwnershipError("Native scenario management unavailable")
+                if op == "scenario.list":
+                    result = {"scenarios": await adapter.list(self.session)}
+                elif op == "scenario.create":
+                    result = await adapter.create(self.session, request["spec"])
+                elif op == "scenario.delete":
+                    if request["confirm"] is not True:
+                        raise SessionError("Confirmation required")
+                    result = await adapter.delete(self.session, request["scenario_id"])
+                else:
+                    result = await adapter.control(self.session, request["scenario_id"],
+                                                   op == "scenario.enable")
             elif op == "scenario.results":
                 if self.journal is None:
                     raise TelemetryUnavailable
@@ -216,7 +247,7 @@ class Protocol:
                 raise ProtocolError("Unsupported operation")
         except (PairingError, SessionError, ValueError, TypeError):
             return {"id": rid, "ok": False, "error": "forbidden"}
-        except (TelemetryUnavailable, ExecutionError):
+        except (TelemetryUnavailable, ExecutionError, OwnershipError):
             return {"id": rid, "ok": False, "error": "unavailable"}
         except SecurityStorageError:
             self.close()
@@ -224,9 +255,9 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

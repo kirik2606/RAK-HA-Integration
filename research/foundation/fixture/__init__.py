@@ -43,6 +43,9 @@ async def async_setup_entry(hass, entry):
         class LabGateway(GatewayView):
             url = "/api/rak_ha_lab/v1/connect"
             name = "api:rak_ha_lab:connect"
+
+            def scenario_adapter(self):
+                return lab_scenario_adapter(self.hass)
         gateway = LabGateway(hass)
         hass.http.register_view(gateway)
         hass.data["rak_ha_foundation_lab.gateway"] = gateway
@@ -51,6 +54,7 @@ async def async_setup_entry(hass, entry):
         websocket_api.async_register_command(hass, lab_journal)
         websocket_api.async_register_command(hass, lab_native_compile)
         websocket_api.async_register_command(hass, lab_ownership)
+        websocket_api.async_register_command(hass, lab_native_grant)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -198,3 +202,65 @@ async def lab_ownership(hass, connection, msg):
         connection.send_error(msg["id"], "denied", "Synthetic ownership denied")
         return
     connection.send_result(msg["id"], {"owns": store.owns(identifier, binding, config)})
+
+NATIVE_GRANT = "rak_ha_foundation_lab.native_grant"
+
+
+@websocket_api.websocket_command({
+    "type": "rak_ha_foundation_lab/native_grant", "entry_id": str, "allow": bool,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_native_grant(hass, connection, msg):
+    """Explicit, temporary lab-only delegation from the real HA session."""
+    from custom_components.rak_ha import active_binding
+    from custom_components.rak_ha.native_transport import NativeGrant
+    from custom_components.rak_ha.scenario_ownership import OwnershipError
+    if not msg["allow"]:
+        hass.data.pop(NATIVE_GRANT, None)
+        connection.send_result(msg["id"], {"granted": False})
+        return
+    if not active_binding(hass, msg["entry_id"]):
+        connection.send_error(msg["id"], "denied", "Synthetic binding unavailable")
+        return
+    try:
+        grant = NativeGrant.from_admin(hass, msg["entry_id"], connection.user,
+                                       connection.refresh_token_id)
+    except OwnershipError:
+        connection.send_error(msg["id"], "denied", "Native grant unavailable")
+        return
+    hass.data[NATIVE_GRANT] = grant
+    connection.send_result(msg["id"], {"granted": True})
+
+
+def lab_scenario_adapter(hass):
+    from custom_components.rak_ha import active_binding, SCENARIO_RUNTIME
+    from custom_components.rak_ha.native_adapter import NativeScenarioAdapter
+    from custom_components.rak_ha.native_scenarios import native_entity
+    from custom_components.rak_ha.native_transport import LoopbackNativeTransport
+    from custom_components.rak_ha.scenario_ownership import OwnershipError
+    grant = hass.data.get(NATIVE_GRANT)
+    ownership = hass.data.get(SCENARIO_RUNTIME)
+    if grant is None or ownership is None or not ownership.ready:
+        return None
+
+    def live():
+        return (hass.data.get(NATIVE_GRANT) is grant
+                and hass.data.get(SCENARIO_RUNTIME) is ownership
+                and active_binding(hass, grant.entry_id))
+
+    try:
+        grant.refresh(hass)
+        if not live():
+            return None
+    except OwnershipError:
+        return None
+
+    def binding_for(entry_id):
+        if entry_id != grant.entry_id or not live():
+            return None
+        entry = hass.config_entries.async_get_entry(entry_id)
+        return {**entry.data, "entry_id": entry_id}
+
+    return NativeScenarioAdapter(ownership, LoopbackNativeTransport(hass, grant, live),
+                                 binding_for, lambda binding, field: native_entity(hass, binding, field))

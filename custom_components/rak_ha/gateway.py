@@ -92,6 +92,10 @@ class GatewayView(HomeAssistantView):
                     and self.hass.data.get(DOMAIN)
                     and store.ready)
 
+    def scenario_adapter(self):
+        # Only the disposable lab subclass supplies a native transport.
+        return None
+
     async def tls_context(self, store):
         async with self._cert_lock:
             identity = store.identity()[0]
@@ -141,6 +145,7 @@ class GatewayView(HomeAssistantView):
                         telemetry=Telemetry(self.hass),
                         history=History(self.hass),
                         journal=Journal(self.hass),
+                        scenarios=self.scenario_adapter,
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):

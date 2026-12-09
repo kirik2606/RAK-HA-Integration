@@ -114,6 +114,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     from cryptography.hazmat.primitives.asymmetric import ec
 
     test_admission()
+    from uuid import uuid4
     own = ws_call(admin, type="rak_ha_foundation_lab/journal", source=selected_label)["result"]
     foreign = ws_call(admin, type="rak_ha_foundation_lab/journal", source="synthetic-b" if selected_label == "synthetic-a" else "synthetic-a")["result"]
     start = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -175,6 +176,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.results", before="")["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["manual"])["ok"]
         assert not c.call("vehicle.subscribe", scope="state")["ok"]
+        assert not c.call("scenario.list")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         changed = submit(admin, phone, {"permissions": ["vehicle.read", "vehicle.events"],
@@ -200,7 +202,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert c.call("vehicle.subscribe", scope="state")["ok"]
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
-        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events", "scenario.read", "command.start"],
+        changed = submit(admin, phone, {"permissions": ["vehicle.location", "vehicle.history", "vehicle.events", "scenario.read", "scenario.create", "scenario.delete", "scenario.control", "command.start"],
                                          "revoke": False, "confirm": True}, options)
         assert changed["reason"] == "phone_saved"
         assert not c.call("vehicle.state")["ok"]
@@ -217,6 +219,42 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert c.call("command.status", action="start", attempt_id=own["manual"])["result"]["status"] == "blocked"
         assert not c.call("command.status", action="start", attempt_id=foreign["manual"])["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["automatic"])["ok"]
+        # Real native HA endpoint through explicitly delegated administrator
+        # session, over the authenticated phone's experimental channel.
+        assert not c.call("scenario.list")["ok"]
+        assert ws_call(admin, type="rak_ha_foundation_lab/native_grant", entry_id=entry,
+                       allow=True)["result"]["granted"]
+        assert c.call("scenario.list")["result"]["scenarios"] == []
+        spec = {"name": "Synthetic phone scenario", "trigger": {"type": "time",
+                "at": "08:00", "weekdays": [0]}, "conditions": None, "action": "start"}
+        created = c.call("scenario.create", spec=spec)
+        assert created["ok"], "Delegated native creation failed"
+        identifier = created["result"]["scenario_id"]
+        key = "rak_ha_" + identifier
+        native_path = "/api/config/automation/config/"
+        saved = expect("GET", native_path + key, 200, token=admin)
+        assert saved["initial_state"] is False
+        listing = c.call("scenario.list")["result"]["scenarios"]
+        assert listing == [{"scenario_id": identifier, "name": spec["name"],
+                            "enabled": False, "execution_available": False}]
+        assert not c.call("scenario.enable", scenario_id=identifier)["ok"]
+        assert c.call("scenario.disable", scenario_id=identifier)["ok"]
+        assert not c.call("scenario.delete", scenario_id=identifier, confirm=False)["ok"]
+        unrelated = str(uuid4())
+        unrelated_key = "rak_ha_" + unrelated
+        expect("POST", native_path + unrelated_key, 200, token=admin,
+               body={"alias": "Synthetic unrelated", "triggers": [], "conditions": [],
+                     "actions": [], "mode": "single", "initial_state": False})
+        assert not c.call("scenario.delete", scenario_id=unrelated, confirm=True)["ok"]
+        expect("GET", native_path + unrelated_key, 200, token=admin)
+        assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
+        expect("GET", native_path + key, 404, token=admin)
+        assert c.call("scenario.list")["result"]["scenarios"] == []
+        expect("DELETE", native_path + unrelated_key, 200, token=admin)
+        assert ws_call(admin, type="rak_ha_foundation_lab/native_grant", entry_id=entry,
+                       allow=False)["result"]["granted"] is False
+        assert not c.call("scenario.create", spec=spec)["ok"]
+        print("PASS: real native scenario create/list/disable/delete, distinct grants, foreign ID denial and delegation revocation", flush=True)
         history = c.call("vehicle.history", **query)
         assert history["ok"], "Native Recorder unavailable"
         points = history["result"]["points"]
