@@ -4,9 +4,9 @@ The transport is an internal dependency, not supplied by the phone. It
 must use native HA authorization and config API, and is not wired into
 the production gateway. No second YAML writer, scheduler or update API.
 """
-from .native_scenarios import compile_native, native_id, action_matches
+from .native_scenarios import compile_native, native_id, action_matches, logical_spec
 from .scenario_ownership import OwnershipError
-from .scenarios import validate_scenario
+from .scenarios import validate_scenario, InvalidScenario
 from .sessions import SessionError
 from .security_store import canonical_uuid
 
@@ -60,9 +60,40 @@ class NativeScenarioAdapter:
                            "execution_available": False})
         return result
 
+    async def get(self, session, identifier):
+        binding, config = await self._owned(session, "scenario.read", identifier)
+        try:
+            spec = logical_spec(config, identifier, lambda field: self.resolver(binding, field))
+        except InvalidScenario:
+            spec = None
+        enabled = await self.transport.enabled(native_id(identifier))
+        self._check(session, "scenario.read", binding)
+        if not self.ownership.owns(identifier, binding, config):
+            raise SessionError("Scenario unavailable")
+        return {"scenario_id": identifier, "supported": spec is not None, "spec": spec,
+                "enabled": enabled if type(enabled) is bool else None,
+                "execution_available": False}
+
+    async def copy(self, session, identifier, name):
+        binding, config = await self._owned(session, "scenario.read", identifier)
+        self._check(session, "scenario.create", binding)
+        spec = logical_spec(config, identifier, lambda field: self.resolver(binding, field))
+        spec["name"] = name
+        return await self._create(session, spec, binding, copying=True)
+
     async def create(self, session, spec):
+        binding = self._binding(session, "scenario.create")
+        return await self._create(session, spec, binding)
+
+    async def _create(self, session, spec, binding, *, copying=False):
         permission = "scenario.create"
-        binding = self._binding(session, permission)
+
+        def check():
+            self._check(session, permission, binding)
+            if copying:
+                self._check(session, "scenario.read", binding)
+
+        check()
         # Validate before reserving; reserve performs the authoritative limit
         # including pending objects, under the metadata store lock.
         validate_scenario(spec, 0)
@@ -70,25 +101,25 @@ class NativeScenarioAdapter:
         compile_native(spec, str(uuid4()), 0,
                        lambda field: self.resolver(binding, field))
         identifier = await self.ownership.reserve(binding)
-        self._check(session, permission, binding)
+        check()
         config = compile_native(spec, identifier, 0,
                                 lambda field: self.resolver(binding, field))
         # Never upsert an existing ID, even in the improbable event of collision.
         if await self.transport.get(native_id(identifier)) is not None:
             raise OwnershipError("Native identifier already present")
-        self._check(session, permission, binding)
+        check()
         await self.transport.create(native_id(identifier), config)
-        self._check(session, permission, binding)
+        check()
         saved = await self.transport.get(native_id(identifier))
-        self._check(session, permission, binding)
+        check()
         if saved != config:
             raise OwnershipError("Native creation not verified")
         enabled = await self.transport.enabled(native_id(identifier))
-        self._check(session, permission, binding)
+        check()
         if enabled is not False:
             raise OwnershipError("Disabled creation not verified")
         await self.ownership.acknowledge_created(identifier, binding, saved)
-        self._check(session, permission, binding)
+        check()
         return {"scenario_id": identifier, "enabled": False}
 
     async def delete(self, session, identifier):

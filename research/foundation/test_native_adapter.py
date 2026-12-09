@@ -8,6 +8,7 @@ from uuid import uuid4
 from custom_components.rak_ha.native_adapter import NativeScenarioAdapter
 from custom_components.rak_ha.scenario_ownership import ScenarioOwnership, OwnershipError
 from custom_components.rak_ha.sessions import SessionError
+from custom_components.rak_ha.scenarios import InvalidScenario
 
 
 class Session:
@@ -58,7 +59,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.binding = {"entry_id": "entry", "device_id": "device", "source_id": "synthetic"}
         self.adapter = NativeScenarioAdapter(self.store, self.native,
             lambda entry: self.binding if entry == "entry" else None,
-            lambda binding, field: "sensor.synthetic_rpm")
+            lambda binding, field: ("binary_sensor." if field == "ignition" else "sensor.") + "synthetic_" + field)
         self.spec = {"name": "Synthetic", "trigger": {"type": "time",
                      "at": "08:00", "weekdays": [0]}, "conditions": None, "action": "start"}
 
@@ -84,6 +85,34 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.session.permissions = {"scenario.delete"}
         await self.adapter.delete(self.session, identifier)
         self.assertEqual([x[0] for x in self.native.calls], ["create", "off", "delete"])
+
+    async def test_copy_requires_read_and_create(self):
+        original = await self.create()
+        with self.assertRaises(SessionError):
+            await self.adapter.copy(self.session, original, "Copy")
+        self.session.permissions = {"scenario.read"}
+        with self.assertRaises(SessionError):
+            await self.adapter.copy(self.session, original, "Copy")
+        self.session.permissions.add("scenario.create")
+        copied = await self.adapter.copy(self.session, original, "Copy")
+        self.assertNotEqual(copied["scenario_id"], original)
+        self.assertFalse(copied["enabled"])
+        detail = await self.adapter.get(self.session, copied["scenario_id"])
+        self.assertTrue(detail["supported"])
+        self.assertEqual(detail["spec"]["name"], "Copy")
+        self.assertEqual(detail["spec"]["trigger"], self.spec["trigger"])
+
+    async def test_unsupported_ha_edit_never_copied(self):
+        original = await self.create()
+        self.session.permissions = {"scenario.read", "scenario.create"}
+        config = next(iter(self.native.configs.values()))
+        config["triggers"][0]["enabled"] = False
+        detail = await self.adapter.get(self.session, original)
+        self.assertFalse(detail["supported"])
+        self.assertIsNone(detail["spec"])
+        with self.assertRaises(InvalidScenario):
+            await self.adapter.copy(self.session, original, "Copy")
+        self.assertEqual(len(self.native.calls), 1)
 
     async def test_revocation_during_read(self):
         identifier = await self.create()

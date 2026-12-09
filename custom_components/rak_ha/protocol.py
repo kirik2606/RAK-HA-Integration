@@ -41,6 +41,8 @@ _OPERATIONS = {
     "scenario.results": {"before"},
     "scenario.list": set(),
     "scenario.create": {"spec"},
+    "scenario.get": {"scenario_id"},
+    "scenario.copy": {"scenario_id", "name"},
     "scenario.delete": {"scenario_id", "confirm"},
     "scenario.disable": {"scenario_id"},
     "scenario.enable": {"scenario_id"},
@@ -225,7 +227,7 @@ class Protocol:
                 if self.journal is None:
                     raise TelemetryUnavailable
                 result = self.journal.command_status(self.session, request["action"], request["attempt_id"])
-            elif op in ("scenario.list", "scenario.create", "scenario.delete",
+            elif op in ("scenario.list", "scenario.create", "scenario.get", "scenario.copy", "scenario.delete",
                         "scenario.disable", "scenario.enable"):
                 # The provider is supplied by trusted server code only.
                 adapter = self.scenarios()
@@ -235,6 +237,10 @@ class Protocol:
                     result = {"scenarios": await adapter.list(self.session)}
                 elif op == "scenario.create":
                     result = await adapter.create(self.session, request["spec"])
+                elif op == "scenario.get":
+                    result = await adapter.get(self.session, request["scenario_id"])
+                elif op == "scenario.copy":
+                    result = await adapter.copy(self.session, request["scenario_id"], request["name"])
                 elif op == "scenario.delete":
                     if request["confirm"] is not True:
                         raise SessionError("Confirmation required")

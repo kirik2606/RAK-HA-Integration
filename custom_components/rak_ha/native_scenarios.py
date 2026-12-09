@@ -6,7 +6,7 @@ The generated action is NOT registered in the production integration.
 """
 from homeassistant.helpers import config_validation as cv
 
-from .scenarios import InvalidScenario, validate_scenario
+from .scenarios import InvalidScenario, validate_scenario, NUMERIC_FIELDS, BINARY_FIELDS
 from .security_store import canonical_uuid
 from .telemetry import FIELDS, resolve_entity
 
@@ -102,3 +102,82 @@ def action_matches(config, scenario_id):
                 and data["operation"] in ("start", "stop"))
     except (ValueError, TypeError, KeyError):
         return False
+
+
+def logical_spec(config, scenario_id, resolver):
+    """Reverse only the exact, round-trippable native subset.
+
+    HA edits are read from HA, not from a secondary copy of the definition.
+    Unsupported syntax is never copied verbatim or exposed to the phone.
+    """
+    if not action_matches(config, scenario_id):
+        raise InvalidScenario("Protected action unavailable")
+    expected = {"id", "alias", "triggers", "conditions", "actions", "mode"}
+    if set(config) not in (expected, expected | {"initial_state"}):
+        raise InvalidScenario("Unsupported native configuration")
+    if "initial_state" in config and type(config["initial_state"]) is not bool:
+        raise InvalidScenario("Unsupported native initial state")
+    fields = {}
+    for key in sorted(NUMERIC_FIELDS | BINARY_FIELDS):
+        try:
+            entity_id = cv.entity_id(resolver(key))
+        except (ValueError, TypeError):
+            continue
+        fields.setdefault(entity_id, []).append(key)
+
+    def field(entity_id):
+        matches = fields.get(entity_id, [])
+        if len(matches) != 1:
+            raise InvalidScenario("Native entity not uniquely mapped")
+        return matches[0]
+
+    def read_condition(node):
+        kind = node["condition"]
+        if kind in ("and", "or"):
+            return {"group": kind, "children": [read_condition(x) for x in node["conditions"]]}
+        key = field(node["entity_id"])
+        if kind == "state" and key in BINARY_FIELDS and node["state"] in ("on", "off"):
+            return {"field": key, "operator": "eq", "value": node["state"] == "on"}
+        if kind == "numeric_state" and key in NUMERIC_FIELDS:
+            if ("above" in node) == ("below" in node):
+                raise InvalidScenario("Unsupported numeric condition")
+            op, bound = ("gt", "above") if "above" in node else ("lt", "below")
+            return {"field": key, "operator": op, "value": node[bound]}
+        raise InvalidScenario("Unsupported native condition")
+
+    try:
+        triggers = config["triggers"]
+        conditions = config["conditions"]
+        if type(triggers) is not list or len(triggers) != 1 or type(conditions) is not list or len(conditions) > 1:
+            raise InvalidScenario("Unsupported native structure")
+        trigger = triggers[0]
+        kind = trigger["trigger"]
+        hold = trigger.get("for", {}).get("seconds", 0)
+        if kind == "time":
+            logical = {"type": "time", "at": trigger["at"][:5],
+                       "weekdays": [WEEKDAYS.index(day) for day in trigger["weekday"]]}
+        elif kind == "state":
+            if trigger["from"] not in ("on", "off") or trigger["to"] not in ("on", "off"):
+                raise InvalidScenario("Unsupported state transition")
+            logical = {"type": "transition", "field": field(trigger["entity_id"]),
+                       "from": trigger["from"] == "on", "to": trigger["to"] == "on",
+                       "hold_seconds": hold}
+        elif kind == "numeric_state":
+            if ("above" in trigger) == ("below" in trigger):
+                raise InvalidScenario("Unsupported numeric trigger")
+            direction = "above" if "above" in trigger else "below"
+            logical = {"type": "threshold", "field": field(trigger["entity_id"]),
+                       "direction": direction, "value": trigger[direction], "hold_seconds": hold}
+        else:
+            raise InvalidScenario("Unsupported native trigger")
+        spec = {"name": config["alias"], "trigger": logical,
+                "conditions": read_condition(conditions[0]) if conditions else None,
+                "action": config["actions"][0]["data"]["operation"]}
+        rebuilt = compile_native(spec, scenario_id, 0, resolver)
+        actual = dict(config)
+        actual["initial_state"] = False
+        if rebuilt != actual:
+            raise InvalidScenario("Native configuration is not losslessly representable")
+        return spec
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
+        raise InvalidScenario("Unsupported native configuration") from None

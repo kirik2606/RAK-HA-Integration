@@ -244,6 +244,18 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         listing = c.call("scenario.list")["result"]["scenarios"]
         assert listing == [{"scenario_id": identifier, "name": spec["name"],
                             "enabled": False, "execution_available": False}]
+        detail = c.call("scenario.get", scenario_id=identifier)["result"]
+        assert detail["supported"] and detail["spec"] == spec
+        copied = c.call("scenario.copy", scenario_id=identifier, name="Synthetic copy")
+        assert copied["ok"], "Native copy failed"
+        copy_id = copied["result"]["scenario_id"]
+        assert copy_id != identifier and copied["result"]["enabled"] is False
+        copy_key = "rak_ha_" + copy_id
+        copy_config = expect("GET", native_path + copy_key, 200, token=admin)
+        assert copy_config["initial_state"] is False
+        assert copy_config["actions"][0]["data"]["scenario_id"] == copy_id
+        assert c.call("scenario.delete", scenario_id=copy_id, confirm=True)["ok"]
+        expect("GET", native_path + copy_key, 404, token=admin)
         assert not c.call("scenario.enable", scenario_id=identifier)["ok"]
         assert c.call("scenario.disable", scenario_id=identifier)["ok"]
         assert not c.call("scenario.delete", scenario_id=identifier, confirm=False)["ok"]
