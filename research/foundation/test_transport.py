@@ -119,6 +119,8 @@ class QRTests(unittest.TestCase):
                                        custom_serializer=cv.custom_serializer)
         qr = fields[0]["selector"]["qr_code"]
         self.assertEqual(json.loads(qr["data"]), payload)
+        self.assertEqual(qr["scale"], 6)
+        self.assertEqual(qr["error_correction_level"], "medium")
 
 
 if __name__ == "__main__":

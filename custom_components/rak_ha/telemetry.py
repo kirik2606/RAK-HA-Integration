@@ -1,6 +1,7 @@
 """Read-only, allowlisted HA telemetry. Never establishes command safety."""
 from dataclasses import dataclass
 from math import isfinite
+from datetime import datetime, timezone
 
 from homeassistant.helpers import entity_registry as er
 
@@ -19,6 +20,7 @@ class Field:
     unit: str | None = None
     minimum: float | None = None
     maximum: float | None = None
+    kind: str = "number"
 
 
 # Fixed compatibility mapping. No user-supplied entity names or attributes.
@@ -48,7 +50,22 @@ LOCATION = {
     "azimuth": Field("sensor", "azimuth", "°", 0, 360),
 }
 FIELDS = {**NUMERIC, **BINARY}
-ALL_FIELDS = {**FIELDS, **LOCATION}
+# Additional Prizrak 1.0.3 sensors, explicitly read-only. They never enter
+# the approved scenario field lists or the strict automatic safety snapshot.
+EXTRA = {
+    "serial_no": Field("sensor", "serial_no", kind="text"),
+    "last_update": Field("sensor", "last_update", kind="timestamp"),
+    "last_device_exchange_time": Field("sensor", "last_device_exchange_time", kind="timestamp"),
+    "sim_vendor": Field("sensor", "sim_vendor", kind="text"),
+    "sim_balance": Field("sensor", "sim_balance"),
+    **{key: Field("sensor", key, kind="text") for key in (
+        "driver_seat_heating", "front_pass_seat_heating", "rear_left_seat_heating",
+        "rear_right_seat_heating", "front_window_heating", "rear_window_heating",
+        "mirror_heating", "wheel_heating",
+    )},
+}
+DISPLAY_FIELDS = {**FIELDS, **EXTRA}
+ALL_FIELDS = {**DISPLAY_FIELDS, **LOCATION}
 
 # Prizrak 1.0.3 const.SENSOR_TYPES declares these native units, but its
 # sensor.py sets _attr_unit_of_measurement instead of _attr_native_unit_of_measurement.
@@ -116,6 +133,21 @@ def project(state, field, *, display=False):
             if raw not in ("on", "off"):
                 raise ValueError
             value = raw == "on"
+        elif field.kind in ("text", "timestamp"):
+            if not display or not isinstance(raw, str) or not raw.strip() or len(raw) > 128:
+                raise ValueError
+            if any(not char.isprintable() for char in raw):
+                raise ValueError
+            if raw.strip().lower() in ("unknown", "none", "null", "unavailable"):
+                result["quality"] = "unknown"
+                return result
+            if field.kind == "timestamp":
+                instant = datetime.fromisoformat(raw)
+                if instant.tzinfo is None or instant.utcoffset() is None:
+                    raise ValueError
+                value = instant.astimezone(timezone.utc).isoformat()
+            else:
+                value = raw
         else:
             actual_unit = state.attributes.get("unit_of_measurement")
             if (display and actual_unit is None
@@ -140,7 +172,7 @@ class Telemetry:
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(entry_id)
-        fields = LOCATION if location else FIELDS
+        fields = LOCATION if location else (DISPLAY_FIELDS if display else FIELDS)
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)

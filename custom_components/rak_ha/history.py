@@ -8,7 +8,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from . import active_binding
 from .const import CONF_DEVICE_ID
-from .telemetry import FIELDS, LOCATION, TelemetryUnavailable, project, resolve_entity
+from .telemetry import DISPLAY_FIELDS, LOCATION, TelemetryUnavailable, project, resolve_entity
 
 MAX_POINTS = 200
 MAX_WINDOW = timedelta(days=31)
@@ -57,7 +57,7 @@ class History:
         return entity_id, entity.id, device.id, cutoff
 
     async def read(self, entry_id, key, start, end):
-        field = FIELDS.get(key) or LOCATION.get(key)
+        field = DISPLAY_FIELDS.get(key) or LOCATION.get(key)
         if field is None:
             raise ValueError("Unsupported history field")
         start, end = parse_period(start, end)
