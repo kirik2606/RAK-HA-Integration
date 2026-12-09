@@ -11,7 +11,7 @@ for node in src.body:
         mapping = ast.literal_eval(node.value)
 assert isinstance(mapping, dict)
 doc = (root/"docs/API_V1_WIRE.md").read_text(encoding="utf-8")
-rows = re.findall(r"^\| ([a-z]+\.[a-z_]+) \| (.*?) \|", doc, re.M)
+rows = re.findall(r"^\| ([a-z]+(?:\.[a-z_]+)?) \| (.*?) \|", doc, re.M)
 documented = {}
 for op, columns in rows:
     assert op not in documented
