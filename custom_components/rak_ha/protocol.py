@@ -37,6 +37,7 @@ _OPERATIONS = {
     "vehicle.events": set(),
     "vehicle.unsubscribe": set(),
     "command.status": {"action", "attempt_id"},
+    "command.check": {"action"},
     "scenario.results": {"before"},
     "scenario.list": set(),
     "scenario.create": {"spec"},
@@ -106,12 +107,13 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None):
         self.pairing = pairing
         self.telemetry = telemetry
         self.history = history
         self.journal = journal
         self.scenarios = scenarios
+        self.command_inspection = command_inspection
         self.store = store
         self.session = ConnectionSession(store, binding_valid)
         self.channel = secrets.token_bytes(32)
@@ -215,6 +217,10 @@ class Protocol:
             elif op == "vehicle.unsubscribe":
                 self._unsubscribe()
                 result = {"closed": True}
+            elif op == "command.check":
+                if self.command_inspection is None:
+                    raise TelemetryUnavailable
+                result = self.command_inspection.check(self.session, request["action"])
             elif op == "command.status":
                 if self.journal is None:
                     raise TelemetryUnavailable
@@ -255,9 +261,9 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda: None, command_inspection=None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
-    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios)
+    protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios, command_inspection)
     try:
         await tunnel.handshake()
         for _ in range(MAX_REQUESTS):

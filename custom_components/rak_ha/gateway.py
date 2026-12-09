@@ -21,6 +21,7 @@ from .transport import TransportError, Tunnel, WS_MAX_MSG_SIZE
 from .telemetry import Telemetry
 from .history import History
 from .journal import Journal
+from .source_commands import CommandInspection
 
 LOCAL_NETWORKS = tuple(ip_network(value) for value in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
@@ -146,6 +147,7 @@ class GatewayView(HomeAssistantView):
                         history=History(self.hass),
                         journal=Journal(self.hass),
                         scenarios=self.scenario_adapter,
+                        command_inspection=CommandInspection(self.hass),
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):

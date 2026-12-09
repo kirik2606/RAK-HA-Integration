@@ -25,6 +25,10 @@ async def async_setup_entry(hass, entry):
             ("sensor", "longitude", "4", "°"),
             ("binary_sensor", "ignition", "off", None),
             ("binary_sensor", "guard", "unknown", None),
+            ("button", "guard_on", "unknown", None),
+            ("button", "guard_off", "unknown", None),
+            ("button", "autolaunch_on", "unknown", None),
+            ("button", "autolaunch_off", "unavailable", None),
         )
         for domain, suffix, state, unit in readings:
             entity = entities.async_get_or_create(

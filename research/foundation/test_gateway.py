@@ -175,6 +175,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("vehicle.history", **query)["ok"]
         assert not c.call("scenario.results", before="")["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["manual"])["ok"]
+        assert not c.call("command.check", action="start")["ok"]
         assert not c.call("vehicle.subscribe", scope="state")["ok"]
         assert not c.call("scenario.list")["ok"]
         phones = menu(admin, entry, "phones")
@@ -217,6 +218,12 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert [row["attempt_id"] for row in journal["rows"]] == [own["automatic"]]
         assert not c.call("scenario.results", before=foreign["automatic"])["ok"]
         assert c.call("command.status", action="start", attempt_id=own["manual"])["result"]["status"] == "blocked"
+        check = c.call("command.check", action="start")["result"]
+        assert check == {"action": "start", "available": False,
+                         "reason": "source_evidence_unverified", "execution_available": False}
+        assert not c.call("command.check", action="stop")["ok"]
+        assert not c.call("command.check", action="button.press")["ok"]
+        assert not c.call("capabilities")["result"]["commands_available"]
         assert not c.call("command.status", action="start", attempt_id=foreign["manual"])["ok"]
         assert not c.call("command.status", action="start", attempt_id=own["automatic"])["ok"]
         # Real native HA endpoint through explicitly delegated administrator
