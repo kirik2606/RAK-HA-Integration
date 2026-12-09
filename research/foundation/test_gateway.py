@@ -124,7 +124,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     sensor = "sensor." + selected_label.replace("-", "_") + "_speed"
     expected_speed = 0 if selected_label == "synthetic-a" else 42
     expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
-           body={"state": str(expected_speed + 1), "attributes": {"unit_of_measurement": "km/h"}})
+           body={"state": str(expected_speed + 1), "attributes": {}})
     expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
            body={"state": str(expected_speed), "attributes": {"unit_of_measurement": "km/h", "synthetic_private_attribute": "never-export"}})
     time.sleep(3)  # Recorder commit interval in disposable HA is one second.
@@ -168,11 +168,64 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     assert approved["reason"] == "pairing_complete"
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
-        assert c.call("vehicle.state")["result"]["fields"]["speed"]["value"] == expected_speed
+        state = c.call("vehicle.state")["result"]["fields"]
+        assert state["speed"]["value"] == expected_speed
+        assert state["battery_voltage"]["value"] == 12.5
+        assert state["battery_voltage"]["unit"] == "V"
+        assert state["battery_voltage"]["quality"] == "unverified"
         caps = c.call("capabilities")["result"]
         assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
         assert c.call("scenario.list")["ok"]
-        assert c.call("vehicle.location")["ok"]
+        # Exercise every supported sensor through the production endpoint.
+        stem = selected_label.replace("-", "_")
+        overrides = (
+            ("sensor", "fuel_level", "35", {}, "nan", {"unit_of_measurement": "L"}),
+            ("sensor", "odometer", "12345", {}, "99", {"unit_of_measurement": "unexpected"}),
+            ("binary_sensor", "guard", "on", {}, "unknown", {}),
+            ("binary_sensor", "central_lock", "off", {}, "unknown", {}),
+            ("binary_sensor", "hood", "off", {}, "unavailable", {}),
+        )
+        for domain, key, raw, attrs, _, _old_attrs in overrides:
+            expect("POST", "/api/states/" + domain + "." + stem + "_" + key,
+                   200, token=admin, body={"state": raw, "attributes": attrs})
+        expected = {
+            "speed": (expected_speed, "km/h"), "rpm": (0 if selected_label == "synthetic-a" else 1200, "RPM"),
+            "battery_voltage": (12.5, "V"), "fuel_level": (35, "L"),
+            "temperature": (20, "°C"), "outside_temperature": (-8, "°C"),
+            "engine_temperature": (80, "°C"), "odometer": (12345, "km"),
+            "gsm_level": (55, "%"), "ignition": (False, None),
+            "connection": (True, None), "guard": (True, None), "alarm": (False, None),
+            "driver_door": (False, None), "front_pass_door": (True, None),
+            "rear_left_door": (False, None), "rear_right_door": (False, None),
+            "trunk": (False, None), "hood": (False, None),
+            "central_lock": (False, None), "parking_brake": (True, None),
+            "serial_no": ("SYNTHETIC-" + selected_label, None),
+            "last_update": ("2026-01-01T07:00:00+00:00", None),
+            "last_device_exchange_time": ("2026-01-01T06:59:00+00:00", None),
+            "sim_vendor": ("Synthetic operator", None), "sim_balance": (-12.5, None),
+            **{key: ("On" if key == "driver_seat_heating" else "Off", None)
+                for key in ("driver_seat_heating", "front_pass_seat_heating",
+                            "rear_left_seat_heating", "rear_right_seat_heating",
+                            "front_window_heating", "rear_window_heating",
+                            "mirror_heating", "wheel_heating")},
+        }
+        geo = {"latitude": (52 if selected_label == "synthetic-a" else 48, "°"),
+               "longitude": (4, "°"), "gps": (True, None), "gnss_speed": (41, "km/h"),
+               "altitude": (30, "m"), "satellites": (13, None), "azimuth": (180, "°")}
+        for operation, expected_fields in (("vehicle.state", expected), ("vehicle.location", geo)):
+            result = c.call(operation)["result"]
+            assert set(result["fields"]) == set(expected_fields)
+            assert result["safety_evidence_available"] is False
+            for key, (value, unit) in expected_fields.items():
+                field = result["fields"][key]
+                assert field["value"] == value and field["unit"] == unit, key
+                assert isinstance(field["value"], bool) == isinstance(value, bool), key
+                assert field["quality"] == "unverified" and field["vehicle_measured_at"] is None, key
+                assert field["ha_observed_at"], key
+        for domain, key, _, _attrs, raw, attrs in overrides:
+            expect("POST", "/api/states/" + domain + "." + stem + "_" + key,
+                   200, token=admin, body={"state": raw, "attributes": attrs})
+        print("PASS: all 41 source sensors via production read-only API", flush=True)
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         assert submit(admin, phone, {"permissions": ["vehicle_read"], "revoke": False,
@@ -221,10 +274,12 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         idle = c.call("vehicle.events")["result"]
         assert idle == {"sequence": 0, "kind": "idle", "scope": "state"}
         expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
-               body={"state": str(expected_speed + 2), "attributes": {"unit_of_measurement": "km/h"}})
+               body={"state": str(expected_speed + 2), "attributes": {}})
         delta = c.call("vehicle.events")["result"]
         assert delta["sequence"] == 1 and delta["kind"] == "delta"
         assert delta["fields"]["speed"]["value"] == expected_speed + 2
+        assert delta["fields"]["speed"]["unit"] == "km/h"
+        assert delta["fields"]["speed"]["quality"] == "unverified"
         assert "latitude" not in delta["fields"] and "longitude" not in delta["fields"]
         assert c.call("vehicle.unsubscribe")["ok"]
         assert not c.call("vehicle.events")["ok"]
@@ -398,3 +453,6 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     print("PASS: actual HA route, manual button exactly once, scope, confirmation, revocation", flush=True)
     from test_android_client import test_android
     test_android(admin, entry, menu, submit, options, expected_speed + 2)
+    # Subsequent native execution tests retain strict typed speed evidence.
+    expect("POST", "/api/states/" + sensor, (200, 201), token=admin,
+           body={"state": str(expected_speed + 2), "attributes": {"unit_of_measurement": "km/h"}})

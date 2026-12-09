@@ -294,8 +294,29 @@ public final class ProbeInstrumentation extends Instrumentation {
                         }
                         JSONObject fields = channel.ok("vehicle.state", null).getJSONObject("fields");
                         require(fields.getJSONObject("speed").getDouble("value")==Double.parseDouble(args.getString("speed")));
+                        require(fields.length()==34);
+                        require(fields.getJSONObject("battery_voltage").getDouble("value")==12.5);
+                        require(fields.getJSONObject("battery_voltage").getString("unit").equals("V"));
+                        require(fields.getJSONObject("temperature").getDouble("value")==20);
+                        require(fields.getJSONObject("outside_temperature").getDouble("value")==-8);
+                        require(fields.getJSONObject("engine_temperature").getDouble("value")==80);
+                        require(fields.getJSONObject("gsm_level").getDouble("value")==55);
+                        require(fields.getJSONObject("front_pass_door").getBoolean("value"));
+                        require(!fields.getJSONObject("driver_door").getBoolean("value"));
+                        require(fields.getJSONObject("sim_vendor").getString("value").equals("Synthetic operator"));
+                        require(fields.getJSONObject("sim_balance").getDouble("value")==-12.5);
+                        require(fields.getJSONObject("driver_seat_heating").getString("value").equals("On"));
                         if ("full".equals(mode)) {
-                            channel.ok("vehicle.location", null);
+                            JSONObject geo = channel.ok("vehicle.location", null).getJSONObject("fields");
+                            require(geo.length()==7);
+                            require(geo.getJSONObject("latitude").getDouble("value")==52 ||
+                                    geo.getJSONObject("latitude").getDouble("value")==48);
+                            require(geo.getJSONObject("longitude").getDouble("value")==4);
+                            require(geo.getJSONObject("gps").getBoolean("value"));
+                            require(geo.getJSONObject("satellites").getInt("value")==13);
+                            require(geo.getJSONObject("gnss_speed").getDouble("value")==41);
+                            require(geo.getJSONObject("altitude").getDouble("value")==30);
+                            require(geo.getJSONObject("azimuth").getDouble("value")==180);
                             channel.ok("scenario.list", null);
                         } else {
                             channel.denied("vehicle.location", null);

@@ -1,6 +1,7 @@
 """Read-only, allowlisted HA telemetry. Never establishes command safety."""
 from dataclasses import dataclass
 from math import isfinite
+from datetime import datetime, timezone
 
 from homeassistant.helpers import entity_registry as er
 
@@ -19,6 +20,7 @@ class Field:
     unit: str | None = None
     minimum: float | None = None
     maximum: float | None = None
+    kind: str = "number"
 
 
 # Fixed compatibility mapping. No user-supplied entity names or attributes.
@@ -48,7 +50,33 @@ LOCATION = {
     "azimuth": Field("sensor", "azimuth", "°", 0, 360),
 }
 FIELDS = {**NUMERIC, **BINARY}
-ALL_FIELDS = {**FIELDS, **LOCATION}
+# Additional Prizrak 1.0.3 sensors, explicitly read-only. They never enter
+# the approved scenario field lists or the strict automatic safety snapshot.
+EXTRA = {
+    "serial_no": Field("sensor", "serial_no", kind="text"),
+    "last_update": Field("sensor", "last_update", kind="timestamp"),
+    "last_device_exchange_time": Field("sensor", "last_device_exchange_time", kind="timestamp"),
+    "sim_vendor": Field("sensor", "sim_vendor", kind="text"),
+    "sim_balance": Field("sensor", "sim_balance"),
+    **{key: Field("sensor", key, kind="text") for key in (
+        "driver_seat_heating", "front_pass_seat_heating", "rear_left_seat_heating",
+        "rear_right_seat_heating", "front_window_heating", "rear_window_heating",
+        "mirror_heating", "wheel_heating",
+    )},
+}
+DISPLAY_FIELDS = {**FIELDS, **EXTRA}
+ALL_FIELDS = {**DISPLAY_FIELDS, **LOCATION}
+
+# Prizrak 1.0.3 const.SENSOR_TYPES declares these native units, but its
+# sensor.py sets _attr_unit_of_measurement instead of _attr_native_unit_of_measurement.
+# HA 2026.12 can therefore omit the unit entirely. Only exact registered
+# source fields may use their known native unit for read-only display/history.
+# A nonempty unexpected unit still fails validation. Never use this fallback
+# as evidence for autonomous actions or native numeric conditions.
+DISPLAY_UNIT_FALLBACK = {
+    key: field.unit for key, field in ALL_FIELDS.items()
+    if field.domain == "sensor" and field.unit is not None
+}
 
 
 def resolve_entity(hass, binding, field):
@@ -87,7 +115,7 @@ def normalized_number(raw, actual_unit, field):
     return number
 
 
-def project(state, field):
+def project(state, field, *, display=False):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
@@ -105,8 +133,28 @@ def project(state, field):
             if raw not in ("on", "off"):
                 raise ValueError
             value = raw == "on"
+        elif field.kind in ("text", "timestamp"):
+            if not display or not isinstance(raw, str) or not raw.strip() or len(raw) > 128:
+                raise ValueError
+            if any(not char.isprintable() for char in raw):
+                raise ValueError
+            if raw.strip().lower() in ("unknown", "none", "null", "unavailable"):
+                result["quality"] = "unknown"
+                return result
+            if field.kind == "timestamp":
+                instant = datetime.fromisoformat(raw)
+                if instant.tzinfo is None or instant.utcoffset() is None:
+                    raise ValueError
+                value = instant.astimezone(timezone.utc).isoformat()
+            else:
+                value = raw
         else:
-            value = normalized_number(raw, state.attributes.get("unit_of_measurement"), field)
+            actual_unit = state.attributes.get("unit_of_measurement")
+            if (display and actual_unit is None
+                    and ALL_FIELDS.get(field.suffix) == field
+                    and field.suffix in DISPLAY_UNIT_FALLBACK):
+                actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
+            value = normalized_number(raw, actual_unit, field)
     except (ValueError, TypeError, OverflowError):
         result["quality"] = "invalid"
         return result
@@ -120,15 +168,15 @@ class Telemetry:
     def __init__(self, hass):
         self.hass = hass
 
-    def snapshot(self, entry_id, *, location=False):
+    def snapshot(self, entry_id, *, location=False, display=False):
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(entry_id)
-        fields = LOCATION if location else FIELDS
+        fields = LOCATION if location else (DISPLAY_FIELDS if display else FIELDS)
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field)
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display)
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None

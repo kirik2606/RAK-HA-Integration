@@ -11,7 +11,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import active_binding
-from .telemetry import FIELDS, LOCATION, TelemetryUnavailable, resolve_entity
+from .telemetry import DISPLAY_FIELDS, LOCATION, TelemetryUnavailable, resolve_entity
 from .sessions import SessionError
 
 WAIT_SECONDS = 3
@@ -53,7 +53,7 @@ class Subscription:
         if not active_binding(self.hass, self.entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        fields = LOCATION if self.scope == "location" else FIELDS
+        fields = LOCATION if self.scope == "location" else DISPLAY_FIELDS
         return {key: resolve_entity(self.hass, entry.data, field)
                 for key, field in fields.items()}
 
@@ -61,7 +61,7 @@ class Subscription:
         self._authorize()
         if self._mapping() != self.mapping:
             raise TelemetryUnavailable("Registry changed; subscribe again")
-        result = self.telemetry.snapshot(self.entry_id, location=self.scope == "location")
+        result = self.telemetry.snapshot(self.entry_id, location=self.scope == "location", display=True)
         self._authorize()
         return result
 

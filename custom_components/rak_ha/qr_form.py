@@ -15,6 +15,8 @@ def invitation_schema(invitation):
         probatio.Optional("qr"): selector.QrCodeSelector(
             selector.QrCodeSelectorConfig(
                 data=json.dumps(invitation, ensure_ascii=True, separators=(",", ":")),
+                scale=6,
+                error_correction_level=selector.QrErrorCorrectionLevel.MEDIUM,
             )
         )
     })

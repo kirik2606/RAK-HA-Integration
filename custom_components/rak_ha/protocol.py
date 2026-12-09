@@ -212,7 +212,7 @@ class Protocol:
                 entry_id = self.session.authorized_entry(permission)
                 if self.telemetry is None:
                     raise TelemetryUnavailable
-                result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location")
+                result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location", display=True)
                 self.session.authorized_entry(permission)
             elif op == "vehicle.history":
                 entry_id = self.session.authorized_entry("vehicle.history")
