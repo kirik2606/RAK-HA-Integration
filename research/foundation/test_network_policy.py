@@ -1,0 +1,184 @@
+"""Actual nested TLS/WSS and HA's native forwarding middleware in isolation."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address, ip_network
+from pathlib import Path
+import ssl
+from tempfile import TemporaryDirectory
+import unittest
+
+from aiohttp import ClientSession, TCPConnector, WSMsgType, WSServerHandshakeError, ClientConnectorCertificateError, web
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from homeassistant.components.http.forwarded import async_setup_forwarded
+
+from custom_components.rak_ha.network_policy import network_peer
+from custom_components.rak_ha.security_store import generate
+from custom_components.rak_ha.transport import Tunnel, TransportError, WS_MAX_MSG_SIZE, server_context
+
+TRUSTED = [ip_network("127.0.0.1/32")]
+
+
+def outer_tls(directory):
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    cert_path, key_path = Path(directory) / "outer.pem", Path(directory) / "outer-key.pem"
+    cert_path.write_bytes(pem)
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                          serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    key_path.chmod(0o600)
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(cert_path, key_path)
+    client = ssl.create_default_context(cadata=pem.decode("ascii"))
+    return server, client
+
+
+class NetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = TemporaryDirectory()
+        self.outer_server, self.outer_client = outer_tls(self.temp.name)
+        identity = generate()
+        self.inner_server, self.inner_pem = server_context(identity["private_key"])
+        self.received = []
+        self.peers = []
+        self.runners = []
+        self.client = ClientSession(connector=TCPConnector(local_addr=("127.0.0.2", 0)))
+        self.upstream = ClientSession(connector=TCPConnector(local_addr=("127.0.0.1", 0)))
+        backend = web.Application()
+        async_setup_forwarded(backend, True, TRUSTED)
+        backend.router.add_get("/connect", self.backend)
+        self.backend_url, runner = await self.start(backend)
+        self.direct_tls = await self.site(runner, self.outer_server)
+        proxy = web.Application()
+        proxy.router.add_get("/connect", self.proxy)
+        self.proxy_url, runner = await self.start(proxy, self.outer_server)
+        self.plain_proxy = await self.site(runner)
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        await self.upstream.close()
+        for runner in reversed(self.runners):
+            await runner.cleanup()
+        self.temp.cleanup()
+
+    async def start(self, app, tls=None):
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.runners.append(runner)
+        return await self.site(runner, tls), runner
+
+    async def site(self, runner, tls=None):
+        site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        return ("wss" if tls else "ws") + f"://127.0.0.1:{port}/connect"
+
+    async def backend(self, request):
+        peer = network_peer(request, TRUSTED)
+        if peer is None:
+            return web.Response(status=403)
+        self.peers.append(peer)
+        ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
+        await ws.prepare(request)
+        try:
+            tunnel = Tunnel(ws, self.inner_server)
+            await tunnel.handshake()
+            data = await tunnel.receive()
+            self.received.append(data)
+            await tunnel.send(data)
+        except (TransportError, ssl.SSLError, ConnectionError, TimeoutError):
+            pass
+        finally:
+            await ws.close()
+        return ws
+
+    async def proxy(self, request):
+        # This is a disposable test proxy, not part of the component. It
+        # replaces, rather than relays, any client-supplied forwarding data.
+        try:
+            upstream = await self.upstream.ws_connect(
+                self.backend_url, compress=0,
+                headers={"X-Forwarded-For": "203.0.113.10",
+                         "X-Forwarded-Proto": "https" if request.secure else "http"})
+        except WSServerHandshakeError as err:
+            return web.Response(status=err.status)
+        ws = web.WebSocketResponse(compress=False, max_msg_size=WS_MAX_MSG_SIZE)
+        await ws.prepare(request)
+
+        async def relay(source, target):
+            async for message in source:
+                if message.type != WSMsgType.BINARY:
+                    break
+                await target.send_bytes(message.data)
+
+        tasks = [asyncio.create_task(relay(ws, upstream)),
+                 asyncio.create_task(relay(upstream, ws))]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await upstream.close()
+            await ws.close()
+        return ws
+
+    def inner_trust(self, valid=True):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+        if valid:
+            ctx.load_verify_locations(cadata=self.inner_pem.decode("ascii"))
+        return ctx
+
+    async def echo(self, url, *, outer=None):
+        kwargs = {"ssl": outer} if outer else {}
+        async with self.client.ws_connect(url, compress=0, **kwargs) as ws:
+            tunnel = Tunnel(ws, self.inner_trust(), server=False)
+            await tunnel.handshake()
+            await tunnel.send(b"synthetic-payload")
+            self.assertEqual(await tunnel.receive(), b"synthetic-payload")
+
+    async def test_direct_and_proxy(self):
+        await self.echo(self.backend_url)
+        await self.echo(self.direct_tls, outer=self.outer_client)
+        await self.echo(self.proxy_url, outer=self.outer_client)
+        self.assertEqual(self.peers, ["127.0.0.2", "127.0.0.2", "203.0.113.10"])
+        self.assertEqual(len(self.received), 3)
+
+    async def test_untrusted_or_missing_forwarded_data(self):
+        for session, headers, expected in (
+            (self.client, {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https"}, 400),
+            (self.client, {"X-Forwarded-Proto": "https"}, 403),
+            (self.upstream, {}, 403),
+        ):
+            with self.assertRaises(WSServerHandshakeError) as error:
+                await session.ws_connect(self.backend_url, headers=headers)
+            self.assertEqual(error.exception.status, expected)
+        with self.assertRaises(WSServerHandshakeError) as error:
+            await self.client.ws_connect(self.plain_proxy)
+        self.assertEqual(error.exception.status, 403)
+        self.assertEqual(self.peers, [])
+
+    async def test_independent_outer_and_inner_trust(self):
+        with self.assertRaises(ClientConnectorCertificateError):
+            await self.client.ws_connect(self.proxy_url)
+        self.assertEqual(self.peers, [])
+        async with self.client.ws_connect(self.proxy_url, ssl=self.outer_client) as ws:
+            tunnel = Tunnel(ws, self.inner_trust(False), server=False)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                await tunnel.handshake()
+        self.assertEqual(self.received, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

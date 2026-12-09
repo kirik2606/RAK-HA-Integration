@@ -1,16 +1,16 @@
 """Candidate HA HTTP view. NOT registered by the production integration.
 
 Only the isolated CI fixture registers a subclass at a laboratory URL.
-Direct local HTTP only for this experiment; WSS/proxy and Android pinning
-are release blockers. No HA authentication credentials cross this view.
+Direct local HTTP and verified HA HTTPS proxy admission are tested
+separately; Android pinning and production registration are release blockers. No HA authentication credentials cross this view.
 """
 import asyncio
 from collections import Counter, deque
-from ipaddress import ip_address, ip_network
 import ssl
 from time import monotonic
 
 from aiohttp import web
+from hass_nabucasa import remote
 from homeassistant.helpers.http import HomeAssistantView
 
 from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding
@@ -22,28 +22,13 @@ from .telemetry import Telemetry
 from .history import History
 from .journal import Journal
 from .source_commands import CommandInspection
+from .network_policy import network_peer, local_peer
 
-LOCAL_NETWORKS = tuple(ip_network(value) for value in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-    "::1/128", "fc00::/7",
-))
 MAX_CONNECTIONS = 8
 MAX_PER_PEER = 2
 MAX_STARTS = 30
 START_WINDOW = 60
 CERT_REFRESH = 24 * 60 * 60
-
-
-def local_peer(value):
-    try:
-        addr = ip_address(value)
-        if getattr(addr, "ipv4_mapped", None):
-            addr = addr.ipv4_mapped
-        if any(addr in network for network in LOCAL_NETWORKS):
-            return str(addr)
-    except (ValueError, TypeError):
-        pass
-    return None
 
 
 class Admission:
@@ -74,7 +59,7 @@ class Admission:
 
 
 class GatewayView(HomeAssistantView):
-    """No registration side effect; experimental direct-local route only."""
+    """No registration side effect; experimental limited route."""
 
     url = "/api/rak_ha/v1/connect"
     name = "api:rak_ha:connect"
@@ -109,15 +94,13 @@ class GatewayView(HomeAssistantView):
             return current[3], current[4]
 
     async def get(self, request):
-        # No forwarded traffic in this lab. Do not infer the original scheme
-        # of an external reverse proxy from a private peer address.
         if (request.query_string or request.can_read_body
                 or any(name in request.headers for name in (
                     "Origin", "Cookie", "Authorization", "Forwarded",
-                    "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host",
                 ))):
             return web.Response(status=403)
-        peer = local_peer(request.remote)
+        peer = network_peer(request, self.hass.http.trusted_proxies,
+                            cloud=remote.is_cloud_request.get())
         if peer is None:
             return web.Response(status=403)
         ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)

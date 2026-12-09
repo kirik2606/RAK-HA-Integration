@@ -4,6 +4,8 @@ on:
     paths:
       - 'custom_components/rak_ha/**'
       - 'research/foundation/**'
+      - 'research/release/**'
+      - 'hacs.json'
       - 'research/native_automation/test_native.py'
       - '.github/workflows/foundation.yml'
   pull_request:
@@ -27,6 +29,8 @@ jobs:
           python-version: '3.13.5'
       - name: Install test dependency
         run: python -m pip install -r research/lab/requirements.txt cryptography==46.0.3
+      - name: Validate component package preflight
+        run: python research/release/check_package.py
       - name: Start isolated HA
         run: |
           set -eu
@@ -45,6 +49,10 @@ jobs:
         run: |
           docker cp research/foundation/test_transport.py rak-ha-foundation-lab:/config/test_transport.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_transport.py
+      - name: Test independent HTTPS and inner TLS with HA proxy middleware
+        run: |
+          docker cp research/foundation/test_network_policy.py rak-ha-foundation-lab:/config/test_network_policy.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_network_policy.py
       - name: Test connection-bound sessions
         run: |
           docker cp research/foundation/test_sessions.py rak-ha-foundation-lab:/config/test_sessions.py
