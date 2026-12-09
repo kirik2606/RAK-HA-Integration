@@ -176,7 +176,56 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         caps = c.call("capabilities")["result"]
         assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
         assert c.call("scenario.list")["ok"]
-        assert c.call("vehicle.location")["ok"]
+        # Exercise every supported sensor through the production endpoint.
+        stem = selected_label.replace("-", "_")
+        overrides = (
+            ("sensor", "fuel_level", "35", {}, "nan", {"unit_of_measurement": "L"}),
+            ("sensor", "odometer", "12345", {}, "99", {"unit_of_measurement": "unexpected"}),
+            ("binary_sensor", "guard", "on", {}, "unknown", {}),
+            ("binary_sensor", "central_lock", "off", {}, "unknown", {}),
+            ("binary_sensor", "hood", "off", {}, "unavailable", {}),
+        )
+        for domain, key, raw, attrs, _, _old_attrs in overrides:
+            expect("POST", "/api/states/" + domain + "." + stem + "_" + key,
+                   200, token=admin, body={"state": raw, "attributes": attrs})
+        expected = {
+            "speed": (expected_speed, "km/h"), "rpm": (0 if selected_label == "synthetic-a" else 1200, "RPM"),
+            "battery_voltage": (12.5, "V"), "fuel_level": (35, "L"),
+            "temperature": (20, "°C"), "outside_temperature": (-8, "°C"),
+            "engine_temperature": (80, "°C"), "odometer": (12345, "km"),
+            "gsm_level": (55, "%"), "ignition": (False, None),
+            "connection": (True, None), "guard": (True, None), "alarm": (False, None),
+            "driver_door": (False, None), "front_pass_door": (True, None),
+            "rear_left_door": (False, None), "rear_right_door": (False, None),
+            "trunk": (False, None), "hood": (False, None),
+            "central_lock": (False, None), "parking_brake": (True, None),
+            "serial_no": ("SYNTHETIC-" + selected_label, None),
+            "last_update": ("2026-01-01T07:00:00+00:00", None),
+            "last_device_exchange_time": ("2026-01-01T06:59:00+00:00", None),
+            "sim_vendor": ("Synthetic operator", None), "sim_balance": (-12.5, None),
+            **{key: ("On" if key == "driver_seat_heating" else "Off", None)
+                for key in ("driver_seat_heating", "front_pass_seat_heating",
+                            "rear_left_seat_heating", "rear_right_seat_heating",
+                            "front_window_heating", "rear_window_heating",
+                            "mirror_heating", "wheel_heating")},
+        }
+        geo = {"latitude": (52 if selected_label == "synthetic-a" else 48, "°"),
+               "longitude": (4, "°"), "gps": (True, None), "gnss_speed": (41, "km/h"),
+               "altitude": (30, "m"), "satellites": (13, None), "azimuth": (180, "°")}
+        for operation, expected_fields in (("vehicle.state", expected), ("vehicle.location", geo)):
+            result = c.call(operation)["result"]
+            assert set(result["fields"]) == set(expected_fields)
+            assert result["safety_evidence_available"] is False
+            for key, (value, unit) in expected_fields.items():
+                field = result["fields"][key]
+                assert field["value"] == value and field["unit"] == unit, key
+                assert isinstance(field["value"], bool) == isinstance(value, bool), key
+                assert field["quality"] == "unverified" and field["vehicle_measured_at"] is None, key
+                assert field["ha_observed_at"], key
+        for domain, key, _, _attrs, raw, attrs in overrides:
+            expect("POST", "/api/states/" + domain + "." + stem + "_" + key,
+                   200, token=admin, body={"state": raw, "attributes": attrs})
+        print("PASS: all 41 source sensors via production read-only API", flush=True)
         phones = menu(admin, entry, "phones")
         phone = submit(admin, phones, {"client": client}, options)
         assert submit(admin, phone, {"permissions": ["vehicle_read"], "revoke": False,
