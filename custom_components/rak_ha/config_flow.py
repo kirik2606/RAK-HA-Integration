@@ -16,7 +16,7 @@ from .security_store import PERMISSIONS, SecurityStorageError
 
 from .addresses import valid_address
 from .network_policy import trusted_admin_context
-from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN
+from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN, CONF_AUTONOMOUS_ALLOWED
 from .vehicles import discover
 
 
@@ -116,7 +116,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "native_management", "autonomous"])
 
     async def async_step_native_management(self, user_input=None):
         admin = self._admin()
@@ -151,6 +151,29 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
             probatio.Required("confirm", default=False): selector.BooleanSelector(),
         })
 
+    async def async_step_autonomous(self, user_input=None):
+        if self._admin() is None:
+            return self.async_abort(reason="admin_required")
+        if not self._trusted_admin():
+            return self.async_abort(reason="secure_admin_required")
+        if not self._available():
+            return self.async_abort(reason="security_unavailable")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "confirmation_required"
+            elif type(user_input.get("allow")) is bool:
+                return self.async_create_entry(
+                    title="", data={**self.config_entry.options,
+                                    CONF_AUTONOMOUS_ALLOWED: user_input["allow"]})
+        return self.async_show_form(
+            step_id="autonomous", errors=errors,
+            data_schema=probatio.Schema({
+                probatio.Required("allow", default=self.config_entry.options.get(
+                    CONF_AUTONOMOUS_ALLOWED) is True): selector.BooleanSelector(),
+                probatio.Required("confirm", default=False): selector.BooleanSelector(),
+            }))
+
     async def async_step_addresses(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
@@ -164,6 +187,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                 return self.async_create_entry(
                     title="",
                     data={
+                        **self.config_entry.options,
                         CONF_LOCAL_URL: user_input[CONF_LOCAL_URL],
                         CONF_EXTERNAL_URL: user_input.get(CONF_EXTERNAL_URL, ""),
                     },

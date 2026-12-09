@@ -399,6 +399,23 @@ def main():
         "stage": "development_read_api", "binding_available": True, "pairing_available": True,
         "api_available": True, "commands_available": False, "scenarios_available": False,
     }
+    # Separate persistent admin permission. It does not enable command
+    # execution or change the phone permissions.
+    auto = menu(admin, entry, "autonomous")
+    denied_auto = submit(admin, auto, {"allow": True, "confirm": False}, OPTIONS)
+    assert denied_auto["errors"]["confirm"] == "confirmation_required"
+    granted = submit(admin, denied_auto, {"allow": True, "confirm": True}, OPTIONS)
+    assert granted["type"] == "create_entry"
+    opt = menu(admin, entry, "addresses")
+    assert submit(admin, opt, {"local_url": "http://192.0.2.1:8123",
+                              "external_url": "https://example.invalid"}, OPTIONS)["type"] == "create_entry"
+    expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
+    loaded(admin, "rak_ha")
+    auto = menu(admin, entry, "autonomous")
+    fields = {f["name"]: f for f in auto["data_schema"]}
+    assert fields["allow"]["default"] is True
+    assert submit(admin, auto, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    print("PASS: independent autonomous admin permission, address edit, reload, revoke", flush=True)
     test_security_store(admin, entry)
     test_compiled_native(admin, ordinary)
     assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="reserve")["success"]

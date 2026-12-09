@@ -29,7 +29,8 @@
           "addresses": "Connection addresses",
           "pair": "Pair a phone",
           "phones": "Manage phones",
-          "native_management": "Temporary scenario management"
+          "native_management": "Temporary scenario management",
+          "autonomous": "Autonomous scenarios"
         }
       },
       "addresses": {
@@ -76,6 +77,14 @@
         "description": "For five minutes, permit phones with the respective permissions to create, read and delete this vehicle’s native HA scenarios. This does not authorize autonomous execution. Revoked on unload, revocation or expiry.",
         "data": {
           "allow": "Allow (off to revoke)",
+          "confirm": "Confirm"
+        }
+      },
+      "autonomous": {
+        "title": "Autonomous scenario permission",
+        "description": "Permission for this vehicle independent of phone grants. HA handles triggers and conditions. Movement interlock and limits remain mandatory. Automatic transmission is blocked in this build until safety is established.",
+        "data": {
+          "allow": "Allow autonomous scenarios",
           "confirm": "Confirm"
         }
       }
