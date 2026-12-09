@@ -17,7 +17,7 @@ class SyntheticButton(ButtonEntity):
         self._attr_unique_id = f"prizrak_{source}_{suffix}"
         self._attr_device_info = DeviceInfo(identifiers={("prizrak", source)}, name=source)
         self._attr_name = suffix
-        self._attr_available = suffix != "autolaunch_off"
+        self._attr_available = True
         self._source, self._suffix = source, suffix
 
     async def async_press(self):

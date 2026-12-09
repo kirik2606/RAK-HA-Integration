@@ -4,6 +4,7 @@ from homeassistant.components import websocket_api
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 import secrets
+import probatio
 
 async def async_setup_entry(hass, entry):
     registry = dr.async_get(hass)
@@ -26,6 +27,7 @@ async def async_setup_entry(hass, entry):
             ("binary_sensor", "ignition", "off", None),
             ("binary_sensor", "connection", "on", None),
             ("binary_sensor", "guard", "unknown", None),
+            ("binary_sensor", "central_lock", "unknown", None),
         )
         for domain, suffix, state, unit in readings:
             entity = entities.async_get_or_create(
@@ -155,7 +157,10 @@ async def lab_journal(hass, connection, msg):
     automatic = await ledger.async_record_blocked(scope, "start", "automatic")
     connection.send_result(msg["id"], {"manual": manual, "automatic": automatic})
 
-@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/native_compile"})
+@websocket_api.websocket_command({
+    "type": "rak_ha_foundation_lab/native_compile",
+    probatio.Optional("operation", default="start"): probatio.In(("start", "stop")),
+})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def lab_native_compile(hass, connection, msg):
@@ -170,7 +175,9 @@ async def lab_native_compile(hass, connection, msg):
     spec = {"name": "RAK HA synthetic native test",
             "trigger": {"type": "time", "at": "08:00", "weekdays": [0, 1]},
             "conditions": {"field": "ignition", "operator": "eq", "value": False},
-            "action": "start"}
+            "action": msg["operation"]}
+    if msg["operation"] == "stop":
+        spec["conditions"] = None
     entry = entries[0]
     binding = {**entry.data, "entry_id": entry.entry_id}
     scenario_id = await hass.data[SCENARIO_RUNTIME].reserve(binding)

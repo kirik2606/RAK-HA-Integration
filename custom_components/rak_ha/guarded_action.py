@@ -134,14 +134,16 @@ async def run_native_start(hass, ledger, scope, identifier, spec, check):
         if reason is not None:
             await ledger.async_record_blocked(scope, spec["action"], "automatic", scenario_id=identifier)
             raise HomeAssistantError("RAK HA execution blocked: " + reason)
-        if spec["action"] != "start":
+        action = spec["action"]
+        if action not in ("start", "stop"):
             raise HomeAssistantError("RAK HA execution blocked: unsupported automatic operation")
         trigger = spec["trigger"] if spec["trigger"]["type"] == "interval" else None
+        reserve = ledger.async_reserve_auto_start if action == "start" else ledger.async_reserve_auto_stop
         try:
-            attempt = await ledger.async_reserve_auto_start(scope, scenario_id=identifier, trigger=trigger)
+            attempt = await reserve(scope, scenario_id=identifier, trigger=trigger)
         except LimitDenied:
-            await ledger.async_record_blocked(scope, "start", "automatic", scenario_id=identifier)
-            raise HomeAssistantError("RAK HA execution blocked: start limit") from None
+            await ledger.async_record_blocked(scope, action, "automatic", scenario_id=identifier)
+            raise HomeAssistantError("RAK HA execution blocked: " + action + " limit") from None
         reason, current_target = check()
         if reason is not None or current_target != target:
             await ledger.async_finish(scope, attempt, "blocked")

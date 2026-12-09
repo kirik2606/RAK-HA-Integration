@@ -130,10 +130,17 @@ def automatic_source_reason(snapshot, action):
         # declaration that the car is parked in a safe environment.
         return None
     if action == "stop":
-        # The current upstream source exposes ignition, not whether the
-        # running engine has been handed over to the driver. Do not infer
-        # remote-start mode from engine running or a previous sent command.
-        return "remote_start_context_unavailable"
+        # The owner confirms that the source's dedicated remote-start
+        # cancellation does not stop a vehicle under driver control.
+        # Independently require the agreed observed HA conditions. Do not
+        # claim these observations prove physical parking or lock state.
+        if rpm <= 0:
+            return "engine_not_running"
+        if reported("central_lock") is not False:
+            return "vehicle_not_locked"
+        if reported("guard") is not True:
+            return "guard_not_enabled"
+        return None
     return "unsupported_action"
 
 

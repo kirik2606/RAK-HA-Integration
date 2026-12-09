@@ -447,6 +447,85 @@ def test_native_autonomous_start(admin, entry, label):
     print("PASS: actual native HA trigger, moving veto, reported zero, one synthetic start, durable limit", flush=True)
 
 
+def test_native_autonomous_stop(admin, entry, label):
+    """Only HA-native conditions and a disposable cancellation counter."""
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile", operation="stop")["result"]
+    key = compiled["id"]
+    path = "/api/config/automation/config/" + key
+    stem = label.replace("-", "_")
+    rpm = "sensor." + stem + "_rpm"
+    speed = "sensor." + stem + "_speed"
+    guard = "binary_sensor." + stem + "_guard"
+    lock = "binary_sensor." + stem + "_central_lock"
+    def set_state(entity, value, unit=None):
+        attrs = {} if unit is None else {"unit_of_measurement": unit}
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": str(value), "attributes": attrs})
+    set_state(rpm, 20, "RPM")
+    set_state(speed, 1, "km/h")
+    set_state(guard, "on")
+    set_state(lock, "off")
+    compiled["triggers"] = [{"trigger": "numeric_state", "entity_id": rpm, "above": 100}]
+    expect("POST", path, 200, token=admin, body=compiled)
+    await_entity(admin, key, present=True)
+    saved = expect("GET", path, 200, token=admin)
+    assert ws_call(admin, type="rak_ha_foundation_lab/ownership", operation="ack", config=saved)["result"]["owns"]
+    entity = current_entity(admin, key)["entity_id"]
+    expect("POST", "/api/services/automation/turn_on", 200, token=admin, body={"entity_id": entity})
+    initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+    # A direct action cannot evade native trigger/condition checks.
+    expect("POST", "/api/services/rak_ha/execute_scenario", (400, 500), token=admin,
+           body={"scenario_id": key.removeprefix("rak_ha_"), "operation": "stop"})
+    def trigger():
+        set_state(rpm, 20, "RPM")
+        set_state(rpm, 500, "RPM")
+    def no_press():
+        time.sleep(0.5)
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == initial
+    trigger()
+    no_press()
+    set_state(speed, "unknown", "km/h")
+    trigger()
+    no_press()
+    set_state(speed, 0, "km/h")
+    set_state(lock, "on")
+    trigger()
+    no_press()
+    set_state(lock, "off")
+    set_state(guard, "off")
+    trigger()
+    no_press()
+    set_state(guard, "on")
+    trigger()
+    expected = dict(initial)
+    name = label + ":autolaunch_off"
+    expected[name] = expected.get(name, 0) + 1
+    for _ in range(40):
+        if ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == expected:
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Native remote-start cancellation did not press its synthetic button")
+    for _ in range(40):
+        status = container_python(
+            "from pathlib import Path; import json; "
+            "d=json.loads(Path('/config/.storage/rak_ha.execution').read_bytes())['data']; "
+            "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
+            "if r.get('scenario_id')==" + repr(key.removeprefix("rak_ha_")) + " and r['action']=='stop'))")
+        if status == "sent":
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Cancellation journal did not record sent")
+    expect("DELETE", path, 200, token=admin)
+    await_entity(admin, key, present=False)
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    print("PASS: native HA remote-start cancellation, movement/unknown speed/lock/guard veto, exactly one synthetic button", flush=True)
+
+
 def main():
     await_startup()
     admin = create_owner()["access_token"]
@@ -522,6 +601,7 @@ def main():
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
     test_native_autonomous_start(admin, entry, choices[0]["label"])
+    test_native_autonomous_stop(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
