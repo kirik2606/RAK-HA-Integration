@@ -1,0 +1,40 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Выбор автомобиля",
+        "description": "Выберите существующий автомобиль и укажите адреса. Сопряжение на данном этапе разработки недоступно.",
+        "data": {
+          "vehicle": "Автомобиль",
+          "local_url": "Локальный адрес Home Assistant",
+          "external_url": "Внешний HTTPS-адрес (необязательно)"
+        }
+      }
+    },
+    "error": {
+      "invalid_local_url": "Укажите корректный адрес HTTP или HTTPS.",
+      "invalid_external_url": "Укажите корректный адрес HTTPS или оставьте поле пустым.",
+      "vehicle_unavailable": "Автомобиль больше недоступен."
+    },
+    "abort": {
+      "already_configured": "Этот автомобиль уже настроен.",
+      "no_supported_vehicle": "Нет доступных совместимых автомобилей."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Адреса подключения",
+        "description": "Сохраняются только адреса. Подключение пока не выполняется.",
+        "data": {
+          "local_url": "Локальный адрес Home Assistant",
+          "external_url": "Внешний HTTPS-адрес (необязательно)"
+        }
+      }
+    },
+    "error": {
+      "invalid_local_url": "Укажите корректный адрес HTTP или HTTPS.",
+      "invalid_external_url": "Укажите корректный адрес HTTPS или оставьте поле пустым."
+    }
+  }
+}

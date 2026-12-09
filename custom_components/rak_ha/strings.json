@@ -1,0 +1,40 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Select a vehicle",
+        "description": "Select an existing vehicle and enter addresses. Pairing is not available in this development stage.",
+        "data": {
+          "vehicle": "Vehicle",
+          "local_url": "Local Home Assistant address",
+          "external_url": "External HTTPS address (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_local_url": "Enter a valid HTTP or HTTPS origin.",
+      "invalid_external_url": "Enter a valid HTTPS origin or leave blank.",
+      "vehicle_unavailable": "Vehicle is no longer available."
+    },
+    "abort": {
+      "already_configured": "This vehicle is already configured.",
+      "no_supported_vehicle": "No supported vehicle is available."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Connection addresses",
+        "description": "Only the addresses are saved. No connection is established yet.",
+        "data": {
+          "local_url": "Local Home Assistant address",
+          "external_url": "External HTTPS address (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_local_url": "Enter a valid HTTP or HTTPS origin.",
+      "invalid_external_url": "Enter a valid HTTPS origin or leave blank."
+    }
+  }
+}
