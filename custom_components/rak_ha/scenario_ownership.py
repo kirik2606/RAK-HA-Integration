@@ -92,6 +92,7 @@ class ScenarioOwnership:
         self.store = Store(hass, VERSION, KEY, private=True, atomic_writes=True)
         self.lock = Lock()
         self._data = None
+        self._observed_removals = set()
 
     @property
     def ready(self):
@@ -165,7 +166,8 @@ class ScenarioOwnership:
         from .native_scenarios import action_matches
         async with self.lock:
             row = self._record(identifier, binding)
-            if row["status"] != "pending" or not action_matches(config, identifier):
+            if (identifier in getattr(self, "_observed_removals", ())
+                    or row["status"] != "pending" or not action_matches(config, identifier)):
                 raise OwnershipError("Scenario creation unavailable")
             data = deepcopy(self._data)
             data["scenarios"][identifier]["status"] = "active"
@@ -185,7 +187,8 @@ class ScenarioOwnership:
         """An ownership check only, NOT permission to run or mutate."""
         from .native_scenarios import action_matches
         try:
-            return (self._record(identifier, binding)["status"] == "active"
+            return (identifier not in getattr(self, "_observed_removals", ())
+                    and self._record(identifier, binding)["status"] == "active"
                     and action_matches(config, identifier))
         except (OwnershipError, ValueError, TypeError):
             return False
@@ -197,4 +200,28 @@ class ScenarioOwnership:
         key = binding_key(binding)
         return tuple(identifier for identifier, row in self._data["scenarios"].items()
                      if row["status"] == "active"
+                     and identifier not in getattr(self, "_observed_removals", ())
                      and all(row[k] == value for k, value in key.items()))
+
+
+    def mark_native_removed(self, identifier):
+        """Synchronous denial before scheduling the durable tombstone."""
+        canonical_uuid(identifier)
+        if not hasattr(self, "_observed_removals"):
+            self._observed_removals = set()
+        self._observed_removals.add(identifier)
+
+    async def async_record_native_removed(self, identifier):
+        """Trusted registry observer only. Do not write native configuration."""
+        canonical_uuid(identifier)
+        async with self.lock:
+            if self._data is None:
+                raise OwnershipError("Metadata unavailable")
+            row = self._data["scenarios"].get(identifier)
+            if row is not None and row["status"] != "revoked":
+                data = deepcopy(self._data)
+                data["scenarios"][identifier]["status"] = "revoked"
+                await self._commit(data)
+            # If no record exists, this was an unrelated registry entity.
+            # A revoked record is now enforced by persistent metadata.
+            self._observed_removals.discard(identifier)

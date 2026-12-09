@@ -14,6 +14,7 @@ SECURITY_RUNTIME = "rak_ha.security_runtime"
 PAIRING_RUNTIME = "rak_ha.pairing_runtime"
 EXECUTION_RUNTIME = "rak_ha.execution_runtime"
 SCENARIO_RUNTIME = "rak_ha.scenario_runtime"
+SCENARIO_OBSERVER = "rak_ha.scenario_observer"
 
 
 def active_binding(hass, entry_id):
@@ -50,6 +51,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(
             entry, data={**entry.data, MARKER: server_id, EXECUTION_MARKER: server_id,
                          SCENARIO_MARKER: server_id})
+    if SCENARIO_OBSERVER not in hass.data:
+        from .native_lifecycle import NativeDeletionObserver
+        hass.data[SCENARIO_OBSERVER] = NativeDeletionObserver(hass, scenarios)
     if PAIRING_RUNTIME not in hass.data:
         hass.data[PAIRING_RUNTIME] = Pairing(runtime, lambda entry_id: active_binding(hass, entry_id))
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = True
@@ -68,5 +72,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.data.pop(PAIRING_RUNTIME, None)
             hass.data.pop(SECURITY_RUNTIME, None)
             hass.data.pop(EXECUTION_RUNTIME, None)
+            observer = hass.data.pop(SCENARIO_OBSERVER, None)
+            if observer is not None:
+                await observer.close()
             hass.data.pop(SCENARIO_RUNTIME, None)
     return True

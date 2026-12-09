@@ -36,6 +36,19 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OwnershipError):
             await self.store.acknowledge_created(identifier, self.binding, config)
 
+    async def test_native_removal_denies_before_durable_write(self):
+        identifier = await self.store.reserve(self.binding)
+        config = self.config(identifier)
+        await self.store.acknowledge_created(identifier, self.binding, config)
+        self.store.mark_native_removed(identifier)
+        self.assertFalse(self.store.owns(identifier, self.binding, config))
+        self.assertNotIn(identifier, self.store.identifiers(self.binding))
+        await self.store.async_record_native_removed(identifier)
+        self.assertEqual(self.store._data["scenarios"][identifier]["status"], "revoked")
+        self.assertFalse(self.store.owns(identifier, self.binding, config))
+        with self.assertRaises(OwnershipError):
+            await self.store.acknowledge_created(identifier, self.binding, config)
+
     async def test_limit_includes_pending(self):
         ids = [await self.store.reserve(self.binding) for _ in range(10)]
         with self.assertRaises(OwnershipError):

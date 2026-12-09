@@ -236,9 +236,23 @@ def test_compiled_native(admin, ordinary):
     assert saved["alias"] == admin_edit["alias"]
     assert ownership("check")["result"]["owns"] is True
     print("PASS: native administrator edit without initial_state preserves on/off on targeted reload", flush=True)
-    assert ownership("revoke")["result"]["owns"] is False
+    # Delete directly in HA, not through the phone adapter. The registry
+    # observer must deny and persist ownership revocation independently.
     expect("DELETE", path, 200, token=admin)
     await_entity(admin, key, present=False)
+    assert ownership("check")["result"]["owns"] is False
+    identifier = key.removeprefix("rak_ha_")
+    for _ in range(30):
+        persisted = container_python(
+            "from pathlib import Path; import json; "
+            "d=json.loads(Path('/config/.storage/rak_ha.scenario_ownership').read_bytes()); "
+            "print(d['data']['scenarios'][" + repr(identifier) + "]['status'])")
+        if persisted == "revoked":
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("Native deletion tombstone was not persisted")
+    print("PASS: direct HA deletion persists ownership revocation", flush=True)
     # Native upsert can recreate the ID, but the tombstone is not restored.
     expect("POST", path, 200, token=admin, body=config)
     await_entity(admin, key, present=True)
