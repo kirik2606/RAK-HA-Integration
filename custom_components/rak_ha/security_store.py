@@ -1,0 +1,166 @@
+"""Persistent identity and deny-by-default permission schema.
+
+No pairing, sessions, endpoints or permission mutation is exposed at this stage.
+"""
+from asyncio import Lock
+from copy import deepcopy
+import json
+from pathlib import Path
+import stat
+from uuid import UUID, uuid4
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from homeassistant.core import CoreState
+from homeassistant.helpers.storage import Store
+
+from .const import DOMAIN
+
+KEY = "rak_ha.security"
+VERSION = 1
+MARKER = "security_server_id"
+PERMISSIONS = frozenset({
+    "vehicle.read", "vehicle.history", "vehicle.events", "vehicle.location",
+    "command.guard_on", "command.guard_off", "command.start", "command.stop",
+    "scenario.read", "scenario.create", "scenario.delete", "scenario.control",
+})
+
+
+class SecurityStorageError(Exception):
+    """Security state is missing, invalid or not durably saved."""
+
+
+def canonical_uuid(value):
+    if not isinstance(value, str) or str(UUID(value)) != value:
+        raise ValueError("invalid identifier")
+    return value
+
+
+def validate(data):
+    """Strictly validate the initial schema; reject unknown versions/fields."""
+    try:
+        if not isinstance(data, dict) or set(data) != {"server_id", "private_key", "clients"}:
+            raise ValueError
+        canonical_uuid(data["server_id"])
+        private = serialization.load_pem_private_key(data["private_key"].encode("ascii"), password=None)
+        if not isinstance(private, ec.EllipticCurvePrivateKey) or not isinstance(private.curve, ec.SECP256R1):
+            raise ValueError
+        if not isinstance(data["clients"], dict):
+            raise ValueError
+        keys = set()
+        for client_id, client in data["clients"].items():
+            canonical_uuid(client_id)
+            if set(client) != {"entry_id", "public_key", "permissions", "revoked"}:
+                raise ValueError
+            if not isinstance(client["entry_id"], str) or not client["entry_id"]:
+                raise ValueError
+            public = serialization.load_pem_public_key(client["public_key"].encode("ascii"))
+            if not isinstance(public, ec.EllipticCurvePublicKey) or not isinstance(public.curve, ec.SECP256R1):
+                raise ValueError
+            fingerprint = public.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            if fingerprint in keys:
+                raise ValueError
+            keys.add(fingerprint)
+            permissions = client["permissions"]
+            if (not isinstance(permissions, list)
+                    or any(not isinstance(p, str) or p not in PERMISSIONS for p in permissions)
+                    or len(set(permissions)) != len(permissions)
+                    or type(client["revoked"]) is not bool):
+                raise ValueError
+    except Exception:
+        raise SecurityStorageError("Invalid security state") from None
+
+
+def read_envelope(path):
+    """Read only: do not let an invalid file become a new identity."""
+    path = Path(path)
+    try:
+        with path.open("rb") as stream:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                raise SecurityStorageError("Security file is not private")
+            raw = stream.read(1024 * 1024 + 1)
+    except FileNotFoundError:
+        if path.is_symlink() or any(path.parent.glob(path.name + ".corrupt.*")):
+            raise SecurityStorageError("Security file requires recovery") from None
+        return None
+    if len(raw) > 1024 * 1024:
+        raise SecurityStorageError("Security state exceeds size limit")
+    try:
+        envelope = json.loads(raw)
+        if (envelope["key"] != KEY or type(envelope["version"]) is not int
+                or envelope["version"] != VERSION
+                or type(envelope.get("minor_version", 1)) is not int
+                or envelope.get("minor_version", 1) != 1):
+            raise ValueError
+        validate(envelope["data"])
+        return envelope["data"]
+    except Exception:
+        raise SecurityStorageError("Security state requires recovery") from None
+
+
+def generate():
+    key = ec.generate_private_key(ec.SECP256R1())
+    return {
+        "server_id": str(uuid4()),
+        "private_key": key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()).decode("ascii"),
+        "clients": {},
+    }
+
+
+class SecurityStore:
+    """One HA-wide store. All writes serialized; no secrets in config entries."""
+
+    def __init__(self, hass):
+        self.hass = hass
+        self.store = Store(hass, VERSION, KEY, private=True, atomic_writes=True)
+        self.lock = Lock()
+        self._data = None
+
+    async def async_initialize(self):
+        async with self.lock:
+            self._data = None
+            try:
+                disk = await self.hass.async_add_executor_job(read_envelope, self.store.path)
+                markers = [
+                    entry.data[MARKER] for entry in self.hass.config_entries.async_entries(DOMAIN)
+                    if MARKER in entry.data
+                ]
+                if disk is None:
+                    if markers:
+                        raise SecurityStorageError("Existing identity is missing")
+                    data = await self.hass.async_add_executor_job(generate)
+                    await self._save(data)
+                    disk = data
+                if any(marker != disk["server_id"] for marker in markers):
+                    raise SecurityStorageError("Server identity mismatch")
+                self._data = deepcopy(disk)
+                return disk["server_id"]
+            except SecurityStorageError:
+                raise
+            except Exception:
+                raise SecurityStorageError("Cannot load security state") from None
+
+    async def _save(self, data):
+        if self.hass.state is CoreState.stopping:
+            raise SecurityStorageError("Home Assistant is stopping")
+        validate(data)
+        await self.store.async_save(deepcopy(data))
+        # HA Store can swallow a write error. Compare the actual on-disk envelope.
+        disk = await self.hass.async_add_executor_job(read_envelope, self.store.path)
+        if disk != data:
+            raise SecurityStorageError("Security state was not saved")
+
+    @property
+    def ready(self):
+        return self._data is not None
+
+    def permits(self, client_id, entry_id, permission):
+        """Internal authorization predicate, currently no registered clients."""
+        if self._data is None or permission not in PERMISSIONS:
+            return False
+        client = self._data["clients"].get(client_id)
+        return bool(client and not client["revoked"] and client["entry_id"] == entry_id
+                    and permission in client["permissions"])
