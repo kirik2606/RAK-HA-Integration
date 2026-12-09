@@ -28,8 +28,10 @@ jobs:
         run: |
           set -eu
           config_dir="$(mktemp -d)"
-          printf 'frontend:\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf 'frontend:\nautomation: !include automations.yaml\nrak_ha_lab:\n' > "$config_dir/configuration.yaml"
           printf '[]\n' > "$config_dir/automations.yaml"
+          mkdir -p "$config_dir/custom_components"
+          cp -R research/native_automation/fixture/rak_ha_lab "$config_dir/custom_components/"
           docker run -d --name rak-ha-native-lab -p 127.0.0.1:8123:8123 -v "$config_dir:/config" ghcr.io/home-assistant/home-assistant:2026.12.0
       - name: Exercise native HA API
         run: python research/native_automation/test_native.py

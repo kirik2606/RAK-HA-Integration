@@ -144,6 +144,53 @@ def await_entity(token, key, *, present):
     raise AssertionError("Native automation reload did not converge")
 
 
+def ws_call(token, **message):
+    with connect("ws://127.0.0.1:8123/api/websocket", proxy=None,
+                 open_timeout=10) as ws:
+        assert json.loads(ws.recv(timeout=10))["type"] == "auth_required"
+        ws.send(json.dumps({"type": "auth", "access_token": token}))
+        assert json.loads(ws.recv(timeout=10))["type"] == "auth_ok"
+        ws.send(json.dumps({"id": 1, **message}))
+        response = json.loads(ws.recv(timeout=15))
+        assert response["id"] == 1
+        return response
+
+
+def test_explicit_delegation(owner, admin, ordinary):
+    identity = ws_call(ordinary, type="auth/current_user")
+    assert identity["success"]
+    user_id = identity["result"]["id"]
+    denied = ws_call(ordinary, type="rak_ha_lab/mutate", operation="create")
+    assert not denied["success"]
+    denied = ws_call(ordinary, type="rak_ha_lab/grant", user_id=user_id)
+    assert not denied["success"]
+    approved = ws_call(admin, type="rak_ha_lab/grant", user_id=user_id)
+    assert approved["success"]
+    rejected = ws_call(ordinary, type="rak_ha_lab/mutate", operation="update")
+    assert not rejected["success"]
+
+    created = ws_call(ordinary, type="rak_ha_lab/mutate", operation="create")
+    assert created["success"], "Delegated native create failed"
+    assert set(created["result"]) == {"id"}, "Credential or unexpected result"
+    key = created["result"]["id"]
+    assert key.startswith(PREFIX)
+    expect("GET", PATH + key, 200, token=admin)
+    await_entity(admin, key, present=True)
+    deleted = ws_call(ordinary, type="rak_ha_lab/mutate", operation="delete")
+    assert deleted["success"] and deleted["result"] == {"id": key}
+    expect("GET", PATH + key, 404, token=admin)
+    await_entity(admin, key, present=False)
+    print("PASS: explicit admin grant, native create/delete from ordinary lab client",
+          flush=True)
+
+    # Revoke the real HA session through the native revocation API.
+    expect("POST", "/auth/revoke", 200, form={"token": owner["refresh_token"]})
+    expect("GET", "/api/config", (401, 403), token=admin)
+    denied = ws_call(ordinary, type="rak_ha_lab/mutate", operation="create")
+    assert not denied["success"]
+    print("PASS: revoking the real admin session disables delegation", flush=True)
+
+
 def main():
     await_startup()
     owner = create_owner()
@@ -210,8 +257,8 @@ def main():
     expect("DELETE", PATH + unrelated, 200, token=refreshed)
     await_entity(refreshed, unrelated, present=False)
     print("PASS: short-lived admin access token refresh and cleanup", flush=True)
-    print("Native endpoint smoke tests complete; no integration adapter tested.",
-          flush=True)
+    test_explicit_delegation(owner, refreshed, ordinary)
+    print("Native endpoint and in-memory delegation lab complete.", flush=True)
 
 
 if __name__ == "__main__":
