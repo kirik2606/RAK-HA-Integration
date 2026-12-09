@@ -136,6 +136,10 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                 try:
                     if user_input.get("hold") is True:
                         await gate.async_pause()
+                        pairing = self._pairing()
+                        if pairing is not None:
+                            for entry in self.hass.config_entries.async_entries(DOMAIN):
+                                await pairing.cancel_entry(entry.entry_id)
                         return self.async_abort(reason="recovery_paused")
                     if user_input.get("hold") is False:
                         await gate.async_resume(

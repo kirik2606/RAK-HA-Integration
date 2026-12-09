@@ -321,6 +321,14 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert enabled["enabled"] is True and enabled["execution_available"] is False
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is True
+        assert not c.call("capabilities")["result"]["scenarios_available"]
+        autonomous = menu(admin, entry, "autonomous")
+        assert submit(admin, autonomous, {"allow": True, "confirm": True}, options)["type"] == "create_entry"
+        assert c.call("capabilities")["result"]["scenarios_available"]
+        assert c.call("scenario.get", scenario_id=identifier)["result"]["execution_available"] is True
+        autonomous = menu(admin, entry, "autonomous")
+        assert submit(admin, autonomous, {"allow": False, "confirm": True}, options)["type"] == "create_entry"
+        assert not c.call("capabilities")["result"]["scenarios_available"]
         assert c.call("scenario.disable", scenario_id=identifier)["result"]["enabled"] is False
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False

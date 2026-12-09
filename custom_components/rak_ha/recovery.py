@@ -39,6 +39,12 @@ class RecoveryGate:
             # Close authorization before any I/O. A failed write is not
             # reported as success; the current process remains paused.
             self.paused = True
+            # Existing sessions/offers must not become active again even
+            # if they sent nothing during the hold.
+            from .const import DOMAIN
+            entries = self.hass.data.get(DOMAIN, {})
+            for entry_id in tuple(entries):
+                entries[entry_id] = object()
             try:
                 await self.hass.async_add_executor_job(self._ensure_marker)
             except Exception:

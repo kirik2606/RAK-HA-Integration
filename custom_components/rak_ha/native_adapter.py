@@ -11,11 +11,12 @@ from .security_store import canonical_uuid
 
 
 class NativeScenarioAdapter:
-    def __init__(self, ownership, transport, binding_for, resolver):
+    def __init__(self, ownership, transport, binding_for, resolver, execution_available=None):
         self.ownership = ownership
         self.transport = transport
         self.binding_for = binding_for
         self.resolver = resolver
+        self.execution_available = execution_available or (lambda *args: False)
 
     def _binding(self, session, permission):
         entry = session.authorized_entry(permission)
@@ -56,7 +57,8 @@ class NativeScenarioAdapter:
             result.append({"scenario_id": identifier,
                            "name": name[:100] if isinstance(name, str) else "",
                            "enabled": enabled if type(enabled) is bool else None,
-                           "execution_available": False})
+                           "execution_available": self.execution_available(
+                               binding, identifier, config, enabled)})
         return result
 
     async def get(self, session, identifier):
@@ -71,7 +73,7 @@ class NativeScenarioAdapter:
             raise SessionError("Scenario unavailable")
         return {"scenario_id": identifier, "supported": spec is not None, "spec": spec,
                 "enabled": enabled if type(enabled) is bool else None,
-                "execution_available": False}
+                "execution_available": self.execution_available(binding, identifier, config, enabled)}
 
     async def copy(self, session, identifier, name):
         binding, config = await self._owned(session, "scenario.read", identifier)
@@ -161,4 +163,5 @@ class NativeScenarioAdapter:
         else:
             await self.transport.turn_off(native_id(identifier))
         self._check(session, permission, binding)
-        return {"scenario_id": identifier, "enabled": enabled, "execution_available": False}
+        return {"scenario_id": identifier, "enabled": enabled,
+                "execution_available": self.execution_available(binding, identifier, config, enabled)}

@@ -5,7 +5,8 @@ the private RAK HA security store. No access/refresh token material is
 persisted or returned to the phone. Every request revalidates the session,
 vehicle binding, phone permission and grant revision.
 """
-from . import SCENARIO_RUNTIME, SECURITY_RUNTIME, binding_generation
+from . import SCENARIO_RUNTIME, SECURITY_RUNTIME, EXECUTION_RUNTIME, active_binding, binding_generation
+from .const import CONF_AUTONOMOUS_ALLOWED, DOMAIN
 from .native_adapter import NativeScenarioAdapter
 from .native_scenarios import native_entity
 from .native_transport import NativeGrant, LoopbackNativeTransport, native_base
@@ -30,6 +31,46 @@ async def revoke_management(hass, entry_id):
     if runtime is None or not runtime.ready:
         raise OwnershipError("Native authorization unavailable")
     await runtime.async_set_native_grant(entry_id)
+
+
+def autonomous_ready(hass, entry_id):
+    """Configured execution path, not an assertion that current conditions pass."""
+    from .guarded_action import SERVICE
+    ledger = hass.data.get(EXECUTION_RUNTIME)
+    ownership = hass.data.get(SCENARIO_RUNTIME)
+    entry = hass.config_entries.async_get_entry(entry_id)
+    return bool(active_binding(hass, entry_id) and entry is not None
+                and entry.options.get(CONF_AUTONOMOUS_ALLOWED) is True
+                and ledger is not None and ledger.ready and ownership is not None and ownership.ready
+                and hass.services.has_service(DOMAIN, SERVICE)
+                and hass.services.has_service("button", "press"))
+
+
+def scenario_execution_ready(hass, binding, identifier, config, enabled):
+    from .guarded_action import native_definition
+    from .native_scenarios import logical_spec
+    from .scenarios import InvalidScenario
+    from .source_commands import resolve_command
+    from .telemetry import TelemetryUnavailable
+    if enabled is not True or not autonomous_ready(hass, binding["entry_id"]):
+        return False
+    try:
+        loaded = native_definition(hass, identifier)
+        if loaded is None or loaded[1] != config:
+            return False
+        spec = logical_spec(config, identifier, lambda field: native_entity(hass, binding, field))
+        entity = resolve_command(hass, binding["entry_id"], spec["action"])
+        state = hass.states.get(entity) if entity else None
+        return state is not None and state.state != "unavailable"
+    except (InvalidScenario, TelemetryUnavailable):
+        return False
+
+
+def session_autonomous_ready(hass, session):
+    for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control"):
+        if session.permits(permission):
+            return autonomous_ready(hass, session.authorized_entry(permission))
+    return False
 
 
 def management_adapter(hass, session, permission):
@@ -64,6 +105,7 @@ def management_adapter(hass, session, permission):
 
         return NativeScenarioAdapter(ownership, LoopbackNativeTransport(hass, grant, live),
                                      binding_for,
-                                     lambda binding, field: native_entity(hass, binding, field))
+                                     lambda binding, field: native_entity(hass, binding, field),
+                                     lambda *args: scenario_execution_ready(hass, *args))
     except (SessionError, OwnershipError, SecurityStorageError):
         return None

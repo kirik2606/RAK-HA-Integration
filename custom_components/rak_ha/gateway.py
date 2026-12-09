@@ -81,6 +81,10 @@ class GatewayView(HomeAssistantView):
         from .native_management import management_adapter
         return management_adapter(self.hass, session, permission)
 
+    def autonomous_available(self, session):
+        from .native_management import session_autonomous_ready
+        return session_autonomous_ready(self.hass, session)
+
     async def tls_context(self, store):
         async with self._cert_lock:
             identity = store.identity()[0]
@@ -131,6 +135,7 @@ class GatewayView(HomeAssistantView):
                         scenarios=self.scenario_adapter,
                         command_inspection=CommandInspection(self.hass),
                         generation=lambda entry: binding_generation(self.hass, entry),
+                        autonomous_available=self.autonomous_available,
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
                     ConnectionError):
