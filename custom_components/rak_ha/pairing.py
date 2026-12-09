@@ -111,7 +111,7 @@ class Pairing:
         async with self.lock:
             item = self._get(key)
             if (item.challenge is not None or not isinstance(secret, str)
-                    or len(secret) > 128 or not isinstance(public_der, bytes)
+                    or len(secret) > 128 or not secret.isascii() or not isinstance(public_der, bytes)
                     or len(public_der) > 256 or not isinstance(channel, bytes)
                     or len(channel) != 32
                     or not compare_digest(item.digest, sha256(secret.encode()).digest())):
@@ -157,7 +157,8 @@ class Pairing:
         async with self.lock:
             item = self._get(key)
             if (not item.verified or item.entry_id != entry_id
-                    or not isinstance(code, str) or not compare_digest(item.code, code)):
+                    or not isinstance(code, str) or len(code) != 6
+                    or not code.isascii() or not compare_digest(item.code, code)):
                 raise PairingError("Pairing unavailable")
             del self.pending[key]
             return await self.store.async_register(
