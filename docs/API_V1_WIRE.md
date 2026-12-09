@@ -1,0 +1,71 @@
+# API v1 — рабочий контракт для Android 4.7.0 (кандидат)
+
+**Не релиз и не обещание полной функциональности.** Этот документ описывает текущий серверный протокол, не планируемые имена из архитектурного API.md. Заморозка версии после всех проверок. Тестовые клиенты: research/android и research/lab; основной Android не изменяется.
+
+## Транспорт и идентичность
+
+- Адрес из QR — origin без пути/учётных данных. Endpoint `/api/rak_ha/v1/connect`. HTTPS → WSS с обычной проверкой внешнего сертификата; HTTP → WS только на локальном прямом соединении. Без редиректов, cookies, Origin, HA Authorization, query string или произвольного URL. Не заменять HTTPS на HTTP при ошибке TLS.
+- Внутри бинарного WebSocket — TLS 1.3 (SSLEngine). TLS-записи могут быть разбиты на кадры до 16384 байт; WebSocket не является границей TLS-записи. Внутренний сертификат самоподписанный, SAN DNS rak-ha.internal, CA:false, точное DER SubjectPublicKeyInfo P-256 совпадает с QR. Проверять срок и подпись. QR SPKI — доверенный ключ, не сертификат конкретного выпуска. Никаких прикладных байтов до завершения проверенного TLS.
+- После handshake: 4 байта unsigned big-endian длины, затем JSON UTF-8. 1–8192 байта запроса, до 65536 байт ответа. Один запрос за раз, id целый 1–2147483647 строго возрастает внутри соединения. Никаких повторов мутаций. Ответ success: `{"id":1,"ok":true,"result":{...}}`; отказ: `{"id":1,"ok":false,"error":"forbidden"}`. malformed/duplicate/replayed id может закрыть канал.
+- До 64 запросов на соединение и до 300 секунд работы endpoint; TLS I/O ограничен 10 сек. Отдельная proof-сессия 900 сек, но соединение заканчивается раньше. После закрытия — новое соединение, новый proof; для подписок новый снимок. Не применять автоматический повтор команды. Текущие лимиты подлежат итоговой проверке виджетов и событий.
+- `server.info` возвращает `api_version:1` и `server_id`. Сверить с сохранённой парой после проверки SPKI, до передачи invitation или proof. Не переносить сопряжение на другую идентичность.
+
+## QR, proof и вход
+
+QR v1: pairing_version=1, server_id (UUID), server_public_key (base64url без padding DER SPKI), local_url, external_url (может быть пуст), invitation_id (UUID), invitation (одноразовый секрет), expires_at (UTC ISO). 5 минут, финальное подтверждение кода администратором в HA. QR не логировать, не сохранять invitation после использования.
+
+Создать P-256 signing key в Android Keystore. Формат подписи ECDSA SHA-256, ASN.1 DER (не raw r||s), base64url без padding. Приватный ключ не экспортировать. Переподключение не создаёт новый ключ.
+
+1. `pair.begin`: invitation_id, invitation, public_key (SPKI). Ответ challenge, channel. Подписываем ASCII compact JSON-массив (без пробелов):
+   `["RAK-HA-pairing-lab-v1",server_id,invitation_id,challenge,channel,base64url(SHA256(public_DER))]`.
+2. `pair.prove`: invitation_id, signature. Ответ code, client_id, approval_required=true. Сохранить только server_id, SPKI, client_id, адреса и ссылку на ключ; дождаться явного подтверждения в HA. До approval вход запрещён.
+3. `auth.challenge`: client_id. Ответ server_id, client_id, connection_id, nonce. Подписать ASCII compact JSON:
+   `["RAK-HA-auth-lab-v1",server_id,client_id,connection_id,nonce]`.
+4. `auth.prove`: signature. Ответ authenticated=true, expires_in=900. challenge 30 сек, proof одноразовый, сессия привязана к соединению и поколению HA config entry. Права проверяются при каждом запросе.
+5. `capabilities` — permissions и доступность чтения, событий, истории, координат, ручных команд, временного управления сценариями. commands_available не означает автономное разрешение; scenarios_available=false пока автоисполнение заблокировано. Закрыть `session.close`.
+
+Точные строковые метки transcript намеренно содержат lab-v1 в текущем коде. Не переименовывать их на стороне Android. Для финальной заморозки требуется согласованный серверный контракт и повторный тест.
+
+## Закрытые операции
+
+| op | Поля кроме id, op | Право |
+|---|---|---|
+| server.info | — | TLS |
+| pair.begin | invitation_id, invitation, public_key | Приглашение |
+| pair.prove | invitation_id, signature | Одноразовый proof |
+| auth.challenge | client_id | TLS |
+| auth.prove | signature | Proof |
+| capabilities | — | Сессия |
+| vehicle.state | — | vehicle.read |
+| vehicle.location | — | vehicle.location |
+| vehicle.history | field, start, end | vehicle.history; для location дополнительно vehicle.location |
+| vehicle.subscribe | scope (state/location) | vehicle.events и право соответствующего чтения |
+| vehicle.events | — | Действующая подписка |
+| vehicle.unsubscribe | — | Закрытие подписки |
+| command.check | action | command.<action> |
+| command.prepare | action | command.<action> |
+| command.execute | offer_id, confirm (boolean) | Одноразовое подтверждение и действующее право команды |
+| command.status | action, attempt_id | command.<action> |
+| scenario.results | before (UUID или пустая строка) | scenario.read |
+| scenario.list | — | scenario.read и HA grant |
+| scenario.get | scenario_id | scenario.read и HA grant |
+| scenario.create | spec (object) | scenario.create и HA grant |
+| scenario.copy | scenario_id, name | scenario.read + scenario.create и HA grant |
+| scenario.delete | scenario_id, confirm (boolean) | scenario.delete и HA grant |
+| scenario.disable | scenario_id | scenario.control и HA grant |
+| scenario.enable | scenario_id | scenario.control; пока отказ |
+| session.close | — | Закрытие |
+
+Никаких произвольных entity_id, HA services, YAML, шаблонов, выбора автомобиля или обновления существующей автоматизации.
+
+## Данные и результаты
+
+`vehicle.state/location`: fields (словарь логических ключей) и safety_evidence_available. Поле: value (число/boolean/null), unit, quality (unavailable, unknown, invalid, unverified; valid только при доказанном качестве), ha_observed_at, vehicle_measured_at (null у текущего источника). HA timestamp не означает физическую свежесть. Геополя отдельны. История — один ключ, timezone-aware UTC/ISO, диапазон до 31 дня, 200 точек; next_start может быть null даже при truncated=true (например, равные timestamps). Не выдавать архив за полную историю автомобиля. События — snapshot/sequence=0, затем `vehicle.events` (delta/idle), максимум ожидания 3 сек, изменения объединяются, не обещается полная доставка всех промежуточных значений.
+
+Ручные команды: action ∈ guard_on, guard_off, start, stop. `command.check` сообщает available/reason/execution_available; `command.prepare` выдаёт offer_id, action, expires_in=30. Только после явного действия и PIN/биометрии Android отправляет `command.execute` с confirm=true. Сервер не утверждает, что confirm является криптографическим доказательством биометрии. Результат attempt_id/status. sent = штатный HA вызов завершился, не факт физического выполнения. unknown = не повторять; если ID известен, запросить status. При обрыве до получения ID не выполнять повторную отправку; обновить состояние и сообщить неопределённость. Предложение привязано к соединению, не переносится между адресами. Никакой автокоманды через этот API.
+
+Сценарий spec: name, trigger, conditions (null или дерево), action=start/stop. Триггеры time (at HH:MM, weekdays 0=Пн…6=Вс), interval (minutes 5..1440, start/end HH:MM, weekdays), transition (field, from/to boolean, hold_seconds), threshold (field, direction above/below, value, hold_seconds). Условия: group=and/or + children или field/operator/value. Нативный компилятор поддерживает только однозначно представимые значения; numeric eq/ne/ge/le пока не компилируются. Копирование только поддерживаемой модели с новым UUID и выключенным состоянием. Сценарий хранится/редактируется в HA. `scenario_management_available` сообщает доступ к управлению, не доступность исполнения. Временный grant выдаётся непосредственно в HA на 5 минут, отдельно от прав телефона, только при поддерживаемом local HTTP listener HA. После expiry/revoke/unload операции недоступны. Enable и autonomous execution в текущей сборке заблокированы; обязательная проверка движения не может считать нулевой кэш достоверным. Не скрывать этот статус в Android.
+
+## Ошибки, переключение адресов
+
+Текущая реализация возвращает forbidden (право/proof/некорректное значение) или unavailable (нет binding/store/provider), а при некорректной форме запроса закрывает соединение. HTTP 400/403/429/503 до TLS — отказ endpoint, не разрешение на обход проверки сертификата. Смена адреса только при транспортной недоступности; ошибки identity/TLS/auth/API не повод fallback. При uncertain mutation не повторять; перечитать состояние/список. Не выводить секреты или ключи в лог, скриншот, URL, crash report.

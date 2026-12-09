@@ -2,6 +2,7 @@
 
 No publication, version bump, installation or HA restart. CI is the caller.
 """
+import argparse
 import ast
 import hashlib
 import json
@@ -14,6 +15,9 @@ COMPONENT = ROOT / "custom_components" / "rak_ha"
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, help="CI-only preflight archive path")
+    args = parser.parse_args()
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
     catalog = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
     assert manifest["domain"] == "rak_ha"
@@ -41,7 +45,10 @@ def main():
         archive = Path(directory) / "rak_ha-preflight.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
             for path in files:
-                out.write(path, path.relative_to(ROOT).as_posix())
+                info = zipfile.ZipInfo(path.relative_to(ROOT).as_posix(), date_time=(2020, 1, 1, 0, 0, 0))
+                info.external_attr = (0o100644 << 16)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                out.writestr(info, path.read_bytes())
         with zipfile.ZipFile(archive) as check:
             assert check.testzip() is None
             assert set(check.namelist()) == names
@@ -49,6 +56,9 @@ def main():
                 assert check.read(path.relative_to(ROOT).as_posix()) == path.read_bytes()
         print("PASS: component-only archive, syntax, manifests, translations and CRC")
         print("Preflight SHA256:", hashlib.sha256(archive.read_bytes()).hexdigest())
+        if args.output is not None:
+            with args.output.open("xb") as target:
+                target.write(archive.read_bytes())
 
 
 if __name__ == "__main__":

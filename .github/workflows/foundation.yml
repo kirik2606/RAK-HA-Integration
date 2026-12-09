@@ -33,8 +33,12 @@ jobs:
           java-version: '21'
       - name: Install test dependency
         run: python -m pip install -r research/lab/requirements.txt cryptography==46.0.3
+      - name: Validate candidate wire contract
+        run: python research/release/check_wire.py
       - name: Validate component package preflight
-        run: python research/release/check_package.py
+        run: |
+          python research/release/check_package.py --output "$RUNNER_TEMP/rak_ha-preflight.zip"
+          echo "RAK_TEST_PACKAGE=$RUNNER_TEMP/rak_ha-preflight.zip" >> "$GITHUB_ENV"
       - name: Start isolated HA
         run: |
           set -eu
@@ -42,7 +46,7 @@ jobs:
           printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
           printf '[]\n' > "$config_dir/automations.yaml"
           mkdir -p "$config_dir/custom_components"
-          cp -R custom_components/rak_ha "$config_dir/custom_components/"
+          python -m zipfile -e "$RAK_TEST_PACKAGE" "$config_dir"
           cp -R research/foundation/fixture "$config_dir/custom_components/prizrak"
           docker run -d --name rak-ha-foundation-lab --network host -v "$config_dir:/config" ghcr.io/home-assistant/home-assistant:2026.12.0
       - name: Test crash-safe private store markers

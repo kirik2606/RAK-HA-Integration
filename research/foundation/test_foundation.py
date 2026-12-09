@@ -1,5 +1,6 @@
 """Run only on a fresh isolated CI HA. No vehicle or phone connection."""
 import sys
+import os
 import json
 import subprocess
 import time
@@ -110,6 +111,61 @@ def test_interrupted_store(admin, entry):
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
     print("PASS: incomplete store transaction blocks reload until explicit test recovery", flush=True)
+
+
+def test_package_reinstall(admin, entry):
+    """Replace component files from a verified CI ZIP in a disposable HA."""
+    package = os.environ.get("RAK_TEST_PACKAGE")
+    if not package:
+        return
+    archive = Path(package).resolve(strict=True)
+    # The container name/image are fixed to the isolated workflow.
+    # No operation against a user's HA, and no integration-driven restart.
+    digest_code = (
+        "from pathlib import Path; import hashlib,json; "
+        "base=Path('/config'); "
+        "names=['.storage/rak_ha.security','.storage/rak_ha.execution',"
+        "'.storage/rak_ha.scenario_ownership','.storage/rak_ha.security.identity',"
+        "'.storage/rak_ha.execution.identity','.storage/rak_ha.scenario_ownership.identity',"
+        "'automations.yaml']; "
+        "print(json.dumps({n:hashlib.sha256((base/n).read_bytes()).hexdigest() for n in names},sort_keys=True))"
+    )
+    before = container_python(digest_code)
+    assert container_python(
+        "from pathlib import Path; import json; b=Path('/config/.storage'); "
+        "s=json.loads((b/'rak_ha.security').read_bytes())['data']; "
+        "e=json.loads((b/'rak_ha.execution').read_bytes())['data']; "
+        "o=json.loads((b/'rak_ha.scenario_ownership').read_bytes())['data']; "
+        "print(bool(s['clients']) and bool(e['vehicles']) and bool(o['scenarios']))"
+    ) == "True"
+    subprocess.run(["docker", "stop", CONTAINER], check=True, capture_output=True, timeout=60)
+    # An offline helper container replaces only code. Never mounts or writes
+    # to any live HA data directory except the disposable test volume.
+    extract = (
+        "from pathlib import Path; import shutil,zipfile; "
+        "base=Path('/config'); target=base/'custom_components/rak_ha'; "
+        "assert target.is_dir() and not target.is_symlink(); "
+        "z=zipfile.ZipFile('/tmp/rak_ha.zip'); "
+        "assert z.testzip() is None; "
+        "assert all(n.startswith('custom_components/rak_ha/') and '..' not in Path(n).parts "
+        "and not n.endswith('/') for n in z.namelist()); "
+        "shutil.rmtree(target); z.extractall(base); z.close()"
+    )
+    subprocess.run(["docker", "run", "--rm", "--network", "none",
+                    "--volumes-from", CONTAINER, "-v", str(archive)+":/tmp/rak_ha.zip:ro",
+                    "--entrypoint", "python",
+                    "ghcr.io/home-assistant/home-assistant:2026.12.0", "-c", extract],
+                   check=True, capture_output=True, timeout=60)
+    subprocess.run(["docker", "start", CONTAINER], check=True, capture_output=True, timeout=60)
+    await_restart(admin)
+    loaded(admin, "rak_ha")
+    loaded(admin, "prizrak")
+    assert container_python(digest_code) == before, "Stored data changed on package replacement"
+    assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="verify")["success"]
+    diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
+    assert diag["data"]["binding_available"]
+    assert diag["data"]["api_available"]
+    print("PASS: verified ZIP reinstall preserves populated private stores, identity, revocations and limits", flush=True)
 
 
 def test_corrupt_store(admin, entry):
@@ -352,6 +408,7 @@ def main():
     print("PASS: persisted execution journal and limits after reload", flush=True)
     test_native_pairing_ui(admin, ordinary, entry)
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
+    test_package_reinstall(admin, entry)
     expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
