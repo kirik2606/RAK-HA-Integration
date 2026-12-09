@@ -49,6 +49,9 @@ class NativeTests(unittest.TestCase):
     def test_stop_conditions_are_mandatory_and_outside_user_tree(self):
         spec = self.spec()
         spec["action"] = "stop"
+        # The reverse compiler canonicalizes boolean ne true to eq false.
+        spec["conditions"]["children"][1] = {
+            "field": "ignition", "operator": "eq", "value": False}
         spec["conditions"]["group"] = "or"
         key = str(uuid4())
         config = compile_native(spec, key, 0, self.resolve)
@@ -73,6 +76,9 @@ class NativeTests(unittest.TestCase):
     def test_stop_interval_roundtrip(self):
         spec = self.spec()
         spec["action"] = "stop"
+        # The reverse compiler canonicalizes boolean ne true to eq false.
+        spec["conditions"]["children"][1] = {
+            "field": "ignition", "operator": "eq", "value": False}
         spec["trigger"] = {"type": "interval", "minutes": 10,
                            "start": "22:00", "end": "06:00", "weekdays": [0]}
         key = str(uuid4())
