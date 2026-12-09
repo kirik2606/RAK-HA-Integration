@@ -57,6 +57,10 @@ jobs:
         run: |
           docker cp research/foundation/test_execution.py rak-ha-foundation-lab:/config/test_execution.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_execution.py
+      - name: Test command executor and scenario validation
+        run: |
+          docker cp research/foundation/test_commands_scenarios.py rak-ha-foundation-lab:/config/test_commands_scenarios.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_commands_scenarios.py
       - name: Test native integration setup
         run: python research/foundation/test_foundation.py
       - name: Remove isolated container

@@ -251,3 +251,44 @@ class ExecutionLedger:
             raise ExecutionError("Clock moved backwards")
         prune(vehicle, now)
         return vehicle["journal"]
+
+    async def async_reserve_manual(self, scope, action, *, now=None):
+        """Reserve before sending. Server-generated ID, no retry path."""
+        if action not in ACTIONS:
+            raise ValueError("Unsupported command")
+        async with self.lock:
+            if self._data is None:
+                raise ExecutionError("Ledger unavailable")
+            data = deepcopy(self._data)
+            vehicle, now = prepare_vehicle(data, scope, now or datetime.now(timezone.utc))
+            attempt = str(uuid4())
+            vehicle["journal"].append({
+                "attempt_id": attempt, "at": now.isoformat(), "action": action,
+                "origin": "manual", "status": "unknown",
+            })
+            prune(vehicle, now)
+            await self._commit(data)
+            return attempt
+
+    async def async_finish(self, scope, attempt, status):
+        """Only the executor can mark a reserved attempt as sent or blocked.
+
+        'sent' means the adapter accepted the call, never physical confirmation.
+        A timeout or interruption leaves the durable record unknown.
+        """
+        if status not in ("sent", "blocked"):
+            raise ValueError("Unsupported outcome")
+        canonical_uuid(attempt)
+        async with self.lock:
+            if self._data is None:
+                raise ExecutionError("Ledger unavailable")
+            data = deepcopy(self._data)
+            vehicle = data["vehicles"].get(scope)
+            if vehicle is None:
+                raise ExecutionError("Attempt unavailable")
+            for row in vehicle["journal"]:
+                if row["attempt_id"] == attempt and row["status"] == "unknown":
+                    row["status"] = status
+                    await self._commit(data)
+                    return
+            raise ExecutionError("Attempt unavailable")

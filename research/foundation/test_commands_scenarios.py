@@ -1,0 +1,153 @@
+"""Internal command and logical scenario tests. No HA command or automation service."""
+import asyncio
+from copy import deepcopy
+from unittest import IsolatedAsyncioTestCase, TestCase, main
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+from custom_components.rak_ha.commands import CommandDenied, CommandExecutor, current_source_safety
+from custom_components.rak_ha.execution import ExecutionLedger, ExecutionError, vehicle_scope
+from custom_components.rak_ha.scenarios import InvalidScenario, validate_scenario, conditions_met
+
+
+class Commands(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.ledger = ExecutionLedger.__new__(ExecutionLedger)
+        self.ledger.lock = asyncio.Lock()
+        self.ledger._data = {"server_id": str(uuid4()), "vehicles": {}}
+        self.ledger._save = AsyncMock()
+        self.scope = vehicle_scope("synthetic")
+        self.allowed = True
+        self.safe = True
+        self.sender = AsyncMock(return_value=True)
+        self.now = 0
+        self.executor = CommandExecutor(self.ledger, lambda owner, scope, action: self.allowed,
+            lambda scope, action: self.safe, self.sender, clock=lambda: self.now)
+
+    def offer(self):
+        return self.executor.offer("owner", self.scope, "start")
+
+    async def test_reserve_then_send_once(self):
+        key = self.offer()
+        result = await self.executor.execute("owner", key)
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "sent")
+        self.sender.assert_awaited_once_with(self.scope, "start")
+        with self.assertRaises(CommandDenied):
+            await self.executor.execute("owner", key)
+
+    async def test_wrong_owner_and_expiry(self):
+        key = self.offer()
+        with self.assertRaises(CommandDenied):
+            await self.executor.execute("other", key)
+        self.now = 31
+        with self.assertRaises(CommandDenied):
+            await self.executor.execute("owner", key)
+        self.sender.assert_not_awaited()
+
+    async def test_revocation_while_writing(self):
+        key = self.offer()
+        async def change(data):
+            self.allowed = False
+        self.ledger._save.side_effect = change
+        result = await self.executor.execute("owner", key)
+        self.assertEqual(result["status"], "blocked")
+        self.sender.assert_not_awaited()
+
+    async def test_write_failure(self):
+        key = self.offer()
+        self.ledger._save.side_effect = ExecutionError("synthetic")
+        with self.assertRaises(ExecutionError):
+            await self.executor.execute("owner", key)
+        self.sender.assert_not_awaited()
+
+    async def test_unknown_and_no_retry(self):
+        key = self.offer()
+        self.sender.side_effect = TimeoutError
+        result = await self.executor.execute("owner", key)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(self.ledger.journal(self.scope)[0]["status"], "unknown")
+        with self.assertRaises(CommandDenied):
+            await self.executor.execute("owner", key)
+        self.sender.assert_awaited_once()
+
+    async def test_parallel_no_queue(self):
+        first, second = self.offer(), self.offer()
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def send(scope, action):
+            entered.set()
+            await release.wait()
+            return True
+        self.sender.side_effect = send
+        task = asyncio.create_task(self.executor.execute("owner", first))
+        await entered.wait()
+        with self.assertRaises(CommandDenied):
+            await self.executor.execute("owner", second)
+        release.set()
+        await task
+        self.sender.assert_awaited_once()
+
+    async def test_source_never_claims_safety(self):
+        snapshot = {"speed": 0, "rpm": 0, "ignition": False}
+        for action in ("start", "stop", "guard_on", "guard_off"):
+            self.assertFalse(current_source_safety(snapshot, action))
+            self.assertFalse(current_source_safety(snapshot, action, automatic=True))
+
+
+class Scenarios(TestCase):
+    def spec(self):
+        return {"name": "Synthetic", "trigger": {"type": "interval", "minutes": 5,
+                "start": "22:00", "end": "06:00", "weekdays": [0, 6]},
+                "conditions": {"group": "and", "children": [
+                    {"field": "rpm", "operator": "eq", "value": 0},
+                    {"group": "or", "children": [{"field": "temperature", "operator": "lt", "value": -5},
+                      {"field": "ignition", "operator": "eq", "value": False}]}]},
+                "action": "start"}
+
+    def test_valid_but_disabled(self):
+        self.assertEqual(validate_scenario(self.spec(), 9),
+                         {"valid": True, "enabled": False, "execution_available": False})
+
+    def test_reject_limits_and_arbitrary_actions(self):
+        for count in (10, -1):
+            with self.assertRaises(InvalidScenario):
+                validate_scenario(self.spec(), count)
+        for action in ("guard_off", "guard_on", "button.press", "sms"):
+            spec = self.spec()
+            spec["action"] = action
+            with self.assertRaises(InvalidScenario):
+                validate_scenario(spec, 0)
+        spec = self.spec()
+        spec["trigger"]["minutes"] = 4
+        with self.assertRaises(InvalidScenario):
+            validate_scenario(spec, 0)
+        spec = self.spec()
+        spec["conditions"]["children"] *= 6
+        with self.assertRaises(InvalidScenario):
+            validate_scenario(spec, 0)
+
+    def test_depth_and_unknown_values(self):
+        spec = self.spec()
+        conditions = spec["conditions"]
+        fields = {"rpm": {"quality": "valid", "value": 0},
+                  "ignition": {"quality": "unverified", "value": False}}
+        self.assertFalse(conditions_met(conditions, fields))
+        fields["temperature"] = {"quality": "valid", "value": -10}
+        self.assertTrue(conditions_met(conditions, fields))
+        spec["conditions"] = {"group": "and", "children": [conditions]}
+        with self.assertRaises(InvalidScenario):
+            validate_scenario(spec, 0)
+
+    def test_transition_and_threshold(self):
+        for trigger in (
+            {"type": "transition", "field": "ignition", "from": False, "to": True, "hold_seconds": 0},
+            {"type": "threshold", "field": "rpm", "direction": "above", "value": 1000, "hold_seconds": 5},
+            {"type": "time", "at": "08:00", "weekdays": [1]},
+        ):
+            spec = self.spec()
+            spec["trigger"] = trigger
+            self.assertTrue(validate_scenario(spec, 0)["valid"])
+
+
+if __name__ == "__main__":
+    main(verbosity=2)
