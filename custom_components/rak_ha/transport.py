@@ -19,6 +19,7 @@ from cryptography.x509.oid import NameOID
 HOSTNAME = "rak-ha.internal"
 MAX_MESSAGE = 65536
 MAX_FRAME = 16384
+WS_MAX_MSG_SIZE = MAX_FRAME + 1  # aiohttp rejects at its configured boundary
 MAX_WIRE = 512 * 1024
 MAX_FRAMES = 256
 TIMEOUT = 10

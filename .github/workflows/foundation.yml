@@ -45,6 +45,10 @@ jobs:
         run: |
           docker cp research/foundation/test_transport.py rak-ha-foundation-lab:/config/test_transport.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_transport.py
+      - name: Test connection-bound sessions
+        run: |
+          docker cp research/foundation/test_sessions.py rak-ha-foundation-lab:/config/test_sessions.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_sessions.py
       - name: Test native integration setup
         run: python research/foundation/test_foundation.py
       - name: Remove isolated container

@@ -219,3 +219,12 @@ class SecurityStore:
                 raise SecurityStorageError("Security state unavailable")
             return await self.hass.async_add_executor_job(
                 server_context, self._data["private_key"])
+
+    def client_identity(self, client_id):
+        """Return the public key and immutable binding of a non-revoked client."""
+        if self._data is None:
+            return None
+        client = self._data["clients"].get(client_id)
+        if client is None or client["revoked"]:
+            return None
+        return client["entry_id"], client["public_key"]

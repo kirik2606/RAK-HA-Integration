@@ -10,7 +10,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from custom_components.rak_ha.security_store import generate
 from custom_components.rak_ha.transport import (
-    Tunnel, server_context, MAX_MESSAGE, MAX_FRAME, TransportError,
+    Tunnel, server_context, MAX_MESSAGE, MAX_FRAME, WS_MAX_MSG_SIZE, TransportError,
 )
 from custom_components.rak_ha.qr_form import invitation_schema
 from homeassistant.helpers import config_validation as cv
@@ -26,7 +26,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.received = []
 
         async def handler(request):
-            ws = web.WebSocketResponse(max_msg_size=MAX_FRAME, compress=False)
+            ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
             await ws.prepare(request)
             try:
                 tunnel = Tunnel(ws, self.context)
@@ -62,7 +62,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         return context
 
     async def test_roundtrip(self):
-        async with self.client.ws_connect(self.url, compress=0, max_msg_size=MAX_FRAME) as ws:
+        async with self.client.ws_connect(self.url, compress=0, max_msg_size=WS_MAX_MSG_SIZE) as ws:
             tunnel = Tunnel(ws, self.trust(), server=False)
             with self.assertRaises(TransportError):
                 await tunnel.send(b"premature")
