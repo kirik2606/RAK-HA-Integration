@@ -9,7 +9,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import time
-from test_native import expect
+from test_native import expect, request
 
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -76,7 +76,7 @@ class LabClient:
 
 
 @contextmanager
-def channel(certificate, qr, url=URL):
+def channel(certificate, qr, url=URL, *, headers=None):
     # The additional certificate comes from a lab-only admin command, not the
     # network unauthenticated route. Confirm the QR SPKI before sending secrets.
     from cryptography import x509
@@ -86,7 +86,7 @@ def channel(certificate, qr, url=URL):
                                            serialization.PublicFormat.SubjectPublicKeyInfo)
     assert b64(public) == qr["server_public_key"]
     with connect(url, proxy=None, compression=None, max_size=65536,
-                 open_timeout=10, close_timeout=1) as ws:
+                 additional_headers=headers, open_timeout=10, close_timeout=1) as ws:
         yield LabClient(ws, certificate)
 
 
@@ -165,9 +165,10 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not login(c, client)["ok"]
     # Plain GET is not a WebSocket test. Query/cookie cannot authenticate
     # or alter the endpoint, but no longer cause false admission denials.
-    status, _ = __import__("test_native").request("GET", "/api/rak_ha/v1/connect?test=1")
+    status, _ = request("GET", "/api/rak_ha/v1/connect?test=1")
     assert status == 400
-    with channel(production_certificate, qr, PRODUCTION_URL + "?test=1") as c:
+    with channel(production_certificate, qr, PRODUCTION_URL + "?test=1",
+                 headers={"Cookie": "synthetic=ignored"}) as c:
         assert c.call("server.info")["ok"]
         assert not c.call("vehicle.state")["ok"]
     approved = submit(admin, form, {"code": proof["code"]}, options)

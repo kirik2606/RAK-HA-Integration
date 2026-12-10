@@ -766,7 +766,7 @@ def main():
     test_package_reinstall(admin, entry)
     test_known_restore_hold(admin, entry)
     test_server_key_rotation(admin, entry)
-    expect("GET", "/api/rak_ha/v1/connect", 403, token=admin)
+    expect("GET", "/api/rak_ha/v1/connect", 400, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 400)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
