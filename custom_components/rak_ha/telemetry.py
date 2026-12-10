@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from homeassistant.helpers import entity_registry as er
 
 from . import active_binding
-from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID
+from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID, CAR_SOURCE_DOMAIN
 from .vehicles import source_domain
 
 
@@ -120,7 +120,7 @@ def normalized_number(raw, actual_unit, field):
     return number
 
 
-def project(state, field, *, display=False):
+def project(state, field, *, display=False, source=None):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
@@ -128,6 +128,28 @@ def project(state, field, *, display=False):
         return result
     result["ha_observed_at"] = state.last_updated.isoformat()
     raw = state.state
+    if source == CAR_SOURCE_DOMAIN and field.suffix != "last_update":
+        # Registry-verified source only. This is HA receipt time, never
+        # physical measurement time or independent safety evidence.
+        result["ha_observed_at"] = None
+        observed = state.attributes.get("field_observed_at")
+        quality = state.attributes.get("quality")
+        try:
+            if not isinstance(observed, str) or len(observed) > 64:
+                raise ValueError
+            instant = datetime.fromisoformat(observed)
+            if instant.tzinfo is None or instant.utcoffset() is None:
+                raise ValueError
+            if instant > state.last_updated:
+                raise ValueError
+            result["ha_observed_at"] = instant.astimezone(timezone.utc).isoformat()
+        except (ValueError, TypeError, OverflowError):
+            if raw != "unavailable":
+                result["quality"] = "unknown"
+            return result
+        if quality != "unverified":
+            result["quality"] = "unavailable" if quality == "stale" or raw == "unavailable" else "unknown"
+            return result
     if raw == "unavailable":
         return result
     if raw == "unknown":
@@ -155,7 +177,7 @@ def project(state, field, *, display=False):
                 value = raw
         else:
             actual_unit = state.attributes.get("unit_of_measurement")
-            if (display and actual_unit is None
+            if (display and source != CAR_SOURCE_DOMAIN and actual_unit is None
                     and ALL_FIELDS.get(field.suffix) == field
                     and field.suffix in DISPLAY_UNIT_FALLBACK):
                 actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
@@ -181,7 +203,8 @@ class Telemetry:
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display)
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None,
+                                  field, display=display, source=source_domain(entry.data))
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None

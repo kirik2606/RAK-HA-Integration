@@ -1,12 +1,13 @@
 """Offline synthetic registry checks for the additive vehicle-source adapter."""
 from types import SimpleNamespace
+from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
 from homeassistant.config_entries import ConfigEntryState
 from custom_components.rak_ha.const import (SOURCE_DOMAIN, CAR_SOURCE_DOMAIN,
                                             CONF_SOURCE_DOMAIN)
 from custom_components.rak_ha.vehicles import Binding, binding_available, discover
-from custom_components.rak_ha.telemetry import Field, resolve_entity
+from custom_components.rak_ha.telemetry import Field, resolve_entity, project
 
 
 def entry(domain, entry_id):
@@ -62,3 +63,27 @@ with patch("custom_components.rak_ha.telemetry.er.async_get", return_value=regis
     assert resolve_entity(hass, new_binding, field) is None
 
 print("PASS: additive source adapter, legacy binding, wrong domain and duplicate provider rejected")
+
+now = datetime.now(timezone.utc)
+received = now - timedelta(seconds=5)
+speed = Field("sensor", "speed", "km/h", 0)
+reading = SimpleNamespace(state="0", last_updated=now, attributes={
+    "unit_of_measurement": "km/h", "field_observed_at": received.isoformat(),
+    "quality": "unverified", "vehicle_measured_at": now.isoformat(),
+})
+sample = project(reading, speed, display=True, source=CAR_SOURCE_DOMAIN)
+assert sample["value"] == 0
+assert sample["ha_observed_at"] == received.isoformat()
+assert sample["vehicle_measured_at"] is None
+assert sample["quality"] == "unverified"
+reading.attributes["quality"] = "stale"
+assert project(reading, speed, display=True, source=CAR_SOURCE_DOMAIN)["value"] is None
+reading.attributes["quality"] = "unverified"
+del reading.attributes["field_observed_at"]
+assert project(reading, speed, display=True, source=CAR_SOURCE_DOMAIN)["value"] is None
+# The older source retains its previous wire behavior.
+assert project(reading, speed, display=True, source=SOURCE_DOMAIN)["value"] == 0
+reading.attributes["field_observed_at"] = received.isoformat()
+del reading.attributes["unit_of_measurement"]
+assert project(reading, speed, display=True, source=CAR_SOURCE_DOMAIN)["value"] is None
+print("PASS: new source uses exact field receipt time without trusting physical timestamps or stale data")
