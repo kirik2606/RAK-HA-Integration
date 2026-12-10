@@ -20,6 +20,7 @@ from .events import Subscription
 from .execution import ExecutionError
 from .commands import CommandDenied
 from .scenario_ownership import OwnershipError
+from .scenario_catalog import SCHEMA_VERSION
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -50,6 +51,11 @@ _OPERATIONS = {
     "scenario.delete": {"scenario_id", "confirm"},
     "scenario.disable": {"scenario_id"},
     "scenario.enable": {"scenario_id"},
+    "scenario.schema": set(),
+    "scenario.create_dynamic": {"spec"},
+    "scenario.get_dynamic": {"scenario_id"},
+    "scenario.copy_dynamic": {"scenario_id", "name"},
+    "scenario.enable_dynamic": {"scenario_id"},
     "session.close": set(),
 }
 
@@ -196,6 +202,7 @@ class Protocol:
                     self.scenarios(self.session, permission) is not None
                     for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
                     if self.session.permits(permission))
+                result["scenario_schema_version"] = SCHEMA_VERSION
                 result["scenarios_available"] = self.autonomous_available(self.session)
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
@@ -255,8 +262,19 @@ class Protocol:
                 if self.journal is None:
                     raise TelemetryUnavailable
                 result = self.journal.command_status(self.session, request["action"], request["attempt_id"])
+            elif op == "scenario.schema":
+                permission = "scenario.create" if self.session.permits("scenario.create") else "scenario.read"
+                self.session.authorized_entry(permission)
+                adapter = self.scenarios(self.session, permission)
+                if adapter is None:
+                    raise OwnershipError("Native scenario management unavailable")
+                result = adapter.schema(self.session, permission)
             elif op in ("scenario.list", "scenario.create", "scenario.get", "scenario.copy", "scenario.delete",
-                        "scenario.disable", "scenario.enable"):
+                        "scenario.disable", "scenario.enable", "scenario.create_dynamic",
+                        "scenario.get_dynamic", "scenario.copy_dynamic", "scenario.enable_dynamic"):
+                extended = op.endswith("_dynamic")
+                if extended:
+                    op = op.removesuffix("_dynamic")
                 # The provider is supplied by trusted server code only.
                 permission = {"scenario.list": "scenario.read", "scenario.get": "scenario.read",
                               "scenario.copy": "scenario.create", "scenario.create": "scenario.create",
@@ -269,18 +287,20 @@ class Protocol:
                 if op == "scenario.list":
                     result = {"scenarios": await adapter.list(self.session)}
                 elif op == "scenario.create":
-                    result = await adapter.create(self.session, request["spec"])
+                    result = await adapter.create(self.session, request["spec"], extended=True) if extended else await adapter.create(self.session, request["spec"])
                 elif op == "scenario.get":
-                    result = await adapter.get(self.session, request["scenario_id"])
+                    result = await adapter.get(self.session, request["scenario_id"], extended=True) if extended else await adapter.get(self.session, request["scenario_id"])
                 elif op == "scenario.copy":
-                    result = await adapter.copy(self.session, request["scenario_id"], request["name"])
+                    result = await adapter.copy(self.session, request["scenario_id"], request["name"], extended=True) if extended else await adapter.copy(self.session, request["scenario_id"], request["name"])
                 elif op == "scenario.delete":
                     if request["confirm"] is not True:
                         raise SessionError("Confirmation required")
                     result = await adapter.delete(self.session, request["scenario_id"])
                 else:
-                    result = await adapter.control(self.session, request["scenario_id"],
-                                                   op == "scenario.enable")
+                    if extended:
+                        result = await adapter.control(self.session, request["scenario_id"], True, extended=True)
+                    else:
+                        result = await adapter.control(self.session, request["scenario_id"], op == "scenario.enable")
             elif op == "scenario.results":
                 if self.journal is None:
                     raise TelemetryUnavailable

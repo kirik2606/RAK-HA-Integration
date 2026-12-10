@@ -39,6 +39,21 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(project(state, FIELDS[key])["quality"], "invalid")
         self.assertFalse(native_unit_matches(SimpleNamespace(attributes={}), "sim_balance"))
 
+    def test_dynamic_actions_roundtrip(self):
+        for action in ("guard_on", "guard_off", "notify"):
+            spec = self.spec()
+            spec["conditions"] = None
+            spec["action"] = action
+            if action == "notify":
+                spec["action_params"] = {"title": "Synthetic", "message": "Battery low"}
+            identifier = str(uuid4())
+            config = compile_native(spec, identifier, 0, self.resolve)
+            self.assertFalse(config["initial_state"])
+            self.assertEqual(config["conditions"], [])
+            self.assertEqual(logical_spec(config, identifier, self.resolve), spec)
+            config["actions"][0]["data"]["extra"] = "forbidden"
+            self.assertFalse(action_matches(config, identifier))
+
     def test_native_shape(self):
         key = str(uuid4())
         config = compile_native(self.spec(), key, 0, self.resolve)

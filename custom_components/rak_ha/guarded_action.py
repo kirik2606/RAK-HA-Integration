@@ -18,7 +18,7 @@ from .commands import automatic_source_reason
 from .execution import ExecutionError, LimitDenied, vehicle_scope
 from .source_commands import resolve_command
 from .native_scenarios import native_id, native_entity, native_unit_matches, logical_spec
-from .scenarios import InvalidScenario
+from .scenarios import InvalidScenario, SCENARIO_ACTIONS, LEGACY_ACTIONS
 from .telemetry import Telemetry, TelemetryUnavailable
 
 SERVICE = "execute_scenario"
@@ -137,12 +137,17 @@ async def run_native_start(hass, ledger, scope, identifier, spec, check):
             await ledger.async_record_blocked(scope, spec["action"], "automatic", scenario_id=identifier)
             raise HomeAssistantError("RAK HA execution blocked: " + reason)
         action = spec["action"]
-        if action not in ("start", "stop"):
+        if action not in SCENARIO_ACTIONS:
             raise HomeAssistantError("RAK HA execution blocked: unsupported automatic operation")
         trigger = spec["trigger"] if spec["trigger"]["type"] == "interval" else None
-        reserve = ledger.async_reserve_auto_start if action == "start" else ledger.async_reserve_auto_stop
         try:
-            attempt = await reserve(scope, scenario_id=identifier, trigger=trigger)
+            if action == "start":
+                attempt = await ledger.async_reserve_auto_start(scope, scenario_id=identifier, trigger=trigger)
+            elif action == "stop":
+                attempt = await ledger.async_reserve_auto_stop(scope, scenario_id=identifier, trigger=trigger)
+            else:
+                attempt = await ledger.async_reserve_auto_other(
+                    scope, scenario_id=identifier, action=action, trigger=trigger)
         except LimitDenied:
             await ledger.async_record_blocked(scope, action, "automatic", scenario_id=identifier)
             raise HomeAssistantError("RAK HA execution blocked: " + action + " limit") from None
@@ -152,7 +157,14 @@ async def run_native_start(hass, ledger, scope, identifier, spec, check):
             raise HomeAssistantError("RAK HA execution blocked: changed state")
         try:
             async with asyncio.timeout(10):
-                await hass.services.async_call("button", "press", {"entity_id": target}, blocking=True)
+                if action == "notify":
+                    # Fixed service and scenario-specific ID. Repeated events
+                    # update the same notification, not arbitrary HA targets.
+                    await hass.services.async_call("persistent_notification", "create",
+                        {**spec["action_params"], "notification_id": "rak_ha_" + identifier},
+                        blocking=True)
+                else:
+                    await hass.services.async_call("button", "press", {"entity_id": target}, blocking=True)
         except Exception:
             # Unknown was persisted before transmission. Never repeat.
             raise HomeAssistantError("RAK HA command outcome unknown") from None
@@ -191,7 +203,8 @@ def register_guarded_action(hass):
                 spec = logical_spec(config, identifier, resolver)
             except InvalidScenario:
                 raise HomeAssistantError("RAK HA execution blocked: unsupported native configuration") from None
-            if spec["action"] != call.data["operation"]:
+            if (spec["action"] != call.data["operation"]
+                    or spec.get("action_params") != call.data.get("action_params")):
                 raise HomeAssistantError("RAK HA execution blocked: operation mismatch")
             if not native_trigger_matches(trace_get(clear=False), entity_id, spec, resolver):
                 raise HomeAssistantError("RAK HA execution blocked: native trigger required")
@@ -216,10 +229,17 @@ def register_guarded_action(hass):
                             return "native_configuration_changed", None
                     except InvalidScenario:
                         return "native_configuration_changed", None
-                    snapshot = Telemetry(hass).snapshot(entry.entry_id)
-                    reason = automatic_source_reason(snapshot, spec["action"])
-                    if reason is not None:
-                        return reason, None
+                    if spec["action"] == "notify":
+                        if not hass.services.has_service("persistent_notification", "create"):
+                            return "notification_unavailable", None
+                        return None, "persistent_notification.create"
+                    # Owner approved guard commands independent of vehicle
+                    # state. Start/stop retain their original safety veto.
+                    if spec["action"] in LEGACY_ACTIONS:
+                        snapshot = Telemetry(hass).snapshot(entry.entry_id)
+                        reason = automatic_source_reason(snapshot, spec["action"])
+                        if reason is not None:
+                            return reason, None
                     target = resolve_command(hass, entry.entry_id, spec["action"])
                     state = hass.states.get(target) if target else None
                     if state is None or state.state == "unavailable" or not hass.services.has_service("button", "press"):
@@ -236,6 +256,7 @@ def register_guarded_action(hass):
         hass, DOMAIN, SERVICE, execute,
         schema=probatio.Schema({
             probatio.Required("scenario_id"): str,
-            probatio.Required("operation"): probatio.In(("start", "stop")),
+            probatio.Required("operation"): probatio.In(sorted(SCENARIO_ACTIONS)),
+            probatio.Optional("action_params"): dict,
         }, extra=probatio.PREVENT_EXTRA),
     )

@@ -95,6 +95,35 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.delete(self.session, identifier)
         self.assertEqual([x[0] for x in self.native.calls], ["create", "off", "on", "off", "delete"])
 
+    async def test_dynamic_catalog_permissions_and_legacy_boundary(self):
+        self.session.permissions = {"scenario.create", "scenario.read", "scenario.control"}
+        catalog = self.adapter.schema(self.session, "scenario.create")
+        actions = {a["id"]: a for a in catalog["actions"]}
+        self.assertEqual(catalog["schema_version"], 1)
+        self.assertFalse(actions["guard_off"]["available"])
+        self.assertTrue(actions["notify"]["available"])
+        spec = {**self.spec, "action": "guard_off"}
+        with self.assertRaises(SessionError):
+            await self.adapter.create(self.session, spec, extended=True)
+        self.assertEqual(self.native.calls, [])
+        self.session.permissions.add("command.guard_off")
+        self.assertTrue(next(a for a in self.adapter.schema(self.session, "scenario.create")["actions"]
+                             if a["id"] == "guard_off")["available"])
+        with self.assertRaises(InvalidScenario):
+            await self.adapter.create(self.session, spec)
+        identifier = (await self.adapter.create(self.session, spec, extended=True))["scenario_id"]
+        self.assertFalse((await self.adapter.get(self.session, identifier))["supported"])
+        self.assertEqual((await self.adapter.get(self.session, identifier, extended=True))["spec"], spec)
+        with self.assertRaises(InvalidScenario):
+            await self.adapter.control(self.session, identifier, True)
+        self.session.permissions.remove("command.guard_off")
+        with self.assertRaises(SessionError):
+            await self.adapter.control(self.session, identifier, True, extended=True)
+        self.session.permissions.add("command.guard_off")
+        self.assertTrue((await self.adapter.control(self.session, identifier, True, extended=True))["enabled"])
+        self.session.permissions.remove("command.guard_off")
+        self.assertFalse((await self.adapter.control(self.session, identifier, False))["enabled"])
+
     async def test_existing_initial_state_is_not_rewritten(self):
         identifier = await self.create()
         config = next(iter(self.native.configs.values()))

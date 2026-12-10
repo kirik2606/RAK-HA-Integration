@@ -29,6 +29,7 @@ RETENTION = timedelta(days=90)
 START_RETENTION = timedelta(days=3)
 MAX_BYTES = 16 * 1024 * 1024
 ACTIONS = frozenset({"start", "stop", "guard_on", "guard_off"})
+JOURNAL_ACTIONS = ACTIONS | {"notify"}
 STATUSES = frozenset({"conditions_not_met", "blocked", "sent", "confirmed", "unknown", "failed"})
 
 
@@ -95,7 +96,8 @@ def validate(data):
                         raise ValueError
                 identifier = canonical_uuid(row["attempt_id"])
                 if (identifier in seen or timestamp(row["at"]) > last
-                        or row["action"] not in ACTIONS
+                        or row["action"] not in JOURNAL_ACTIONS
+                        or (row["origin"] == "manual" and row["action"] not in ACTIONS)
                         or row["origin"] not in ("manual", "automatic")
                         or row["status"] not in STATUSES):
                     raise ValueError
@@ -195,6 +197,14 @@ def reserve_start(data, scope, now, zone, *, scenario_id=None, trigger=None):
 
 def reserve_stop(data, scope, now, zone, *, scenario_id, trigger=None):
     """Reserve one remote-start cancellation; no start quota consumption."""
+    return reserve_other(data, scope, now, zone, scenario_id=scenario_id,
+                         action="stop", trigger=trigger)
+
+
+def reserve_other(data, scope, now, zone, *, scenario_id, action, trigger=None):
+    """Fixed non-start actions share durable interval-window reservation."""
+    if action not in ("stop", "guard_on", "guard_off", "notify"):
+        raise ValueError("Unsupported operation")
     canonical_uuid(scenario_id)
     vehicle, now = prepare_vehicle(data, scope, now)
     if trigger is not None:
@@ -208,7 +218,7 @@ def reserve_stop(data, scope, now, zone, *, scenario_id, trigger=None):
         vehicle["windows"][window_key] = now.isoformat()
     attempt = str(uuid4())
     vehicle["journal"].append({
-        "attempt_id": attempt, "at": now.isoformat(), "action": "stop",
+        "attempt_id": attempt, "at": now.isoformat(), "action": action,
         "origin": "automatic", "status": "unknown", "scenario_id": scenario_id,
     })
     prune(vehicle, now)
@@ -291,9 +301,24 @@ class ExecutionLedger:
             await self._commit(data)
             return attempt
 
+    async def async_reserve_auto_other(self, scope, *, scenario_id, action, trigger=None, now=None):
+        async with self.lock:
+            if self._data is None:
+                raise ExecutionError("Ledger unavailable")
+            data = deepcopy(self._data)
+            try:
+                zone = ZoneInfo(self.hass.config.time_zone)
+            except Exception:
+                raise ExecutionError("Time zone unavailable") from None
+            attempt = reserve_other(data, scope, now or datetime.now(timezone.utc), zone,
+                                    scenario_id=scenario_id, action=action, trigger=trigger)
+            await self._commit(data)
+            return attempt
+
     async def async_record_blocked(self, scope, action, origin, *, now=None, scenario_id=None):
         """Record a refusal, without consuming a start attempt."""
-        if action not in ACTIONS or origin not in ("manual", "automatic"):
+        if (action not in JOURNAL_ACTIONS or origin not in ("manual", "automatic")
+                or (origin == "manual" and action not in ACTIONS)):
             raise ValueError("Unsupported operation")
         if scenario_id is not None:
             canonical_uuid(scenario_id)

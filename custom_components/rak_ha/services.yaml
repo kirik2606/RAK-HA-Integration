@@ -11,3 +11,10 @@ execute_scenario:
           options:
             - start
             - stop
+            - guard_on
+            - guard_off
+            - notify
+    action_params:
+      required: false
+      selector:
+        object:

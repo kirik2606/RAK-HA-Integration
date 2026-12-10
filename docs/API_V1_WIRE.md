@@ -1,6 +1,6 @@
 # API v1 — контракт серверных релизов 1.0.x для Android 4.7.0
 
-**Контракт серверных версий 1.0.0–1.0.3.** Формат запросов, ответов, QR и proof не изменён. С 1.0.2 административное сопряжение в HA допускает прямой HTTP в доверенной LAN; мобильный транспорт и API без изменений. При HTTP браузерный QR и сессия не зашифрованы; HTTPS предпочтителен. Использовать опубликованный тег соответствующего релиза, а не планируемые имена из архитектурного API.md. Тестовые клиенты: research/android и research/lab; основной Android не изменяется.
+**Контракт серверных версий 1.0.0–1.0.4. С 1.0.4 добавлены операции динамического конструктора; существующие операции сохраняют прежнюю семантику.** Формат прежних запросов, QR и proof сохранён; дополнительные поля/операции описаны ниже. С 1.0.2 административное сопряжение в HA допускает прямой HTTP в доверенной LAN; мобильный транспорт и API без изменений. При HTTP браузерный QR и сессия не зашифрованы; HTTPS предпочтителен. Использовать опубликованный тег соответствующего релиза, а не планируемые имена из архитектурного API.md. Тестовые клиенты: research/android и research/lab; основной Android не изменяется.
 
 ## Транспорт и идентичность
 
@@ -54,13 +54,18 @@
 | scenario.delete | scenario_id, confirm (boolean) | scenario.delete и HA grant |
 | scenario.disable | scenario_id | scenario.control и HA grant |
 | scenario.enable | scenario_id | scenario.control и HA grant |
+| scenario.schema | — | scenario.create или scenario.read и HA grant |
+| scenario.create_dynamic | spec (object) | scenario.create и HA grant; для охраны также command соответствующего действия |
+| scenario.get_dynamic | scenario_id | scenario.read и HA grant |
+| scenario.copy_dynamic | scenario_id, name | scenario.read + scenario.create и HA grant; для охраны также command соответствующего действия |
+| scenario.enable_dynamic | scenario_id | scenario.control и HA grant; для охраны также command соответствующего действия |
 | session.close | — | Закрытие |
 
 Никаких произвольных entity_id, HA services, YAML, шаблонов, выбора автомобиля или обновления существующей автоматизации.
 
 ## Данные и результаты
 
-`vehicle.state/location`: fields (словарь логических ключей) и safety_evidence_available. Поле: value (число/boolean/null), unit, quality (unavailable, unknown, invalid, unverified; valid только при доказанном качестве), ha_observed_at, vehicle_measured_at (null у текущего источника). HA timestamp не означает физическую свежесть. Геополя отдельны. История — один ключ, timezone-aware UTC/ISO, диапазон до 31 дня, 200 точек; next_start может быть null даже при truncated=true (например, равные timestamps). Не выдавать архив за полную историю автомобиля. События — snapshot/sequence=0, затем `vehicle.events` (delta/idle), максимум ожидания 3 сек, изменения объединяются, не обещается полная доставка всех промежуточных значений.
+`vehicle.state/location`: fields (словарь логических ключей) и safety_evidence_available. Поле: value (число/boolean/строка/null; строка только для соответствующих полей), unit, quality (unavailable, unknown, invalid, unverified; valid только при доказанном качестве), ha_observed_at, vehicle_measured_at (null у текущего источника). HA timestamp не означает физическую свежесть. Геополя отдельны. История — один ключ, timezone-aware UTC/ISO, диапазон до 31 дня, 200 точек; next_start может быть null даже при truncated=true (например, равные timestamps). Не выдавать архив за полную историю автомобиля. События — snapshot/sequence=0, затем `vehicle.events` (delta/idle), максимум ожидания 3 сек, изменения объединяются, не обещается полная доставка всех промежуточных значений.
 
 Для Prizrak 1.0.3 на HA 2026.12, если у точно привязанного числового датчика отсутствует unit_of_measurement, только в API чтения/истории/событий используется объявленная источником нативная единица. Значение остаётся unverified, vehicle_measured_at=null; неизвестные значения и неожиданные единицы не принимаются. До 1.0.2 включительно нативные числовые условия не используют этот fallback. С 1.0.3 разрешены отсутствующие единицы у известных числовых полей сценариев; явные несовместимые единицы отклоняются. Независимый строгий снимок для безопасности автоматических действий остаётся без fallback.
 
@@ -77,3 +82,6 @@
 
 ## Дополнительные поля чтения (1.0.2)
 API v1 и QR v1 сохраняются. `vehicle.state` может дополнительно вернуть 13 полей Prizrak 1.0.3; старые клиенты игнорируют неизвестные ключи. Для нового Android: `serial_no`, `sim_vendor`, `driver_seat_heating`, `front_pass_seat_heating`, `rear_left_seat_heating`, `rear_right_seat_heating`, `front_window_heating`, `rear_window_heating`, `mirror_heating`, `wheel_heating` имеют строковое значение (или null), не преобразовывать произвольно в boolean. `last_update` и `last_device_exchange_time` — ISO 8601 UTC либо null, это отдельные датчики источника, не доказательство свежести остальных полей. `sim_balance` — число или null, валюта источником не объявлена. Unit этих 13 полей null. Права чтения, событий и истории действуют как для других полей state. Не выводить serial_no в журналы/аналитику. Все поля read-only; не добавлять автоматические действия или кнопки управления обогревами. Качество unverified, unknown, unavailable или invalid как у остальных полей. Подписка и история используют те же типы; не строить числовой график для текстовых значений. Android 4.7.0 должен дополнительно научиться показывать новые ключи; существующие 28 полей не изменены.
+
+## Динамические сценарии 1.0.4
+`capabilities.scenario_schema_version=1` сообщает поддержку нового каталога; см. [SCENARIO_SCHEMA_V1.md](SCENARIO_SCHEMA_V1.md). Старые операции create/get/copy/enable сохраняют поддержку start/stop; для новых действий используйте *_dynamic. list/delete/disable/results общие. Новые сценарии выключены. Прежние пары и права не меняются. Отдельная запись в журнал как действие отсутствует; журнал исполнения сохраняется.

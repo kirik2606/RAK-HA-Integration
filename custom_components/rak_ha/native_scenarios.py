@@ -8,7 +8,8 @@ import re
 
 from homeassistant.helpers import config_validation as cv
 
-from .scenarios import InvalidScenario, validate_scenario, NUMERIC_FIELDS, BINARY_FIELDS
+from .scenarios import (InvalidScenario, validate_scenario, validate_notification,
+                        SCENARIO_ACTIONS, NUMERIC_FIELDS, BINARY_FIELDS)
 from .security_store import canonical_uuid
 from .telemetry import FIELDS, DISPLAY_UNIT_FALLBACK, resolve_entity
 
@@ -153,9 +154,12 @@ def compile_native(spec, scenario_id, existing_count, resolver):
         conditions.insert(0, stop_conditions(entity))
     if gate is not None:
         conditions.insert(0, gate)
+    data = {"scenario_id": scenario_id, "operation": spec["action"]}
+    if spec["action"] == "notify":
+        data["action_params"] = dict(spec["action_params"])
     return {"id": key, "alias": spec["name"], "triggers": [native],
             "conditions": conditions,
-            "actions": [{"action": ACTION, "data": {"scenario_id": scenario_id, "operation": spec["action"]}}],
+            "actions": [{"action": ACTION, "data": data}],
             "mode": "single", "initial_state": False}
 
 
@@ -171,10 +175,15 @@ def action_matches(config, scenario_id):
         if type(action) is not dict or set(action) != {"action", "data"}:
             return False
         data = action["data"]
-        return (config.get("mode") == "single" and action["action"] == ACTION
-                and type(data) is dict and set(data) == {"scenario_id", "operation"}
-                and data["scenario_id"] == scenario_id
-                and data["operation"] in ("start", "stop"))
+        if (config.get("mode") != "single" or action["action"] != ACTION
+                or type(data) is not dict or data.get("scenario_id") != scenario_id
+                or data.get("operation") not in SCENARIO_ACTIONS):
+            return False
+        keys = {"scenario_id", "operation"}
+        if data["operation"] == "notify":
+            keys.add("action_params")
+            validate_notification(data.get("action_params"))
+        return set(data) == keys
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -261,6 +270,8 @@ def logical_spec(config, scenario_id, resolver):
         spec = {"name": config["alias"], "trigger": logical,
                 "conditions": read_condition(conditions[0]) if conditions else None,
                 "action": config["actions"][0]["data"]["operation"]}
+        if spec["action"] == "notify":
+            spec["action_params"] = dict(config["actions"][0]["data"]["action_params"])
         rebuilt = compile_native(spec, scenario_id, 0, resolver)
         actual = dict(config)
         actual["initial_state"] = False
