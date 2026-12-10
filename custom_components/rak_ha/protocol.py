@@ -320,19 +320,29 @@ class Protocol:
         return {"id": rid, "ok": True, "result": result}
 
 
-async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False):
+async def serve_encrypted(tunnel, pairing, store, binding_valid, *, live=lambda: True, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False, diagnostic=lambda stage, result: None):
     """Called on a dedicated WebSocket; caller owns admission and closure."""
     protocol = Protocol(pairing, store, binding_valid, telemetry, history, journal, scenarios,
                         command_inspection, generation, autonomous_available)
     try:
+        diagnostic("inner_tls", "started")
         await tunnel.handshake()
+        diagnostic("inner_tls", "accepted")
         for _ in range(MAX_REQUESTS):
             if not live():
                 break
             message = await tunnel.receive()
             if not live():
                 break
+            # Decode through the existing strict validator; record only
+            # closed operation categories, never request fields or values.
+            op = decode_request(message)["op"]
+            stage = (op if op in ("server.info", "auth.challenge", "auth.prove",
+                                   "pair.begin", "pair.prove", "capabilities", "session.close")
+                     else "authenticated_api")
+            diagnostic(stage, "received")
             response = await protocol.dispatch(message)
+            diagnostic(stage, "ok" if response["ok"] else response["error"])
             if not live():
                 break
             await tunnel.send(json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode("ascii"))

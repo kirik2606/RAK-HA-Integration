@@ -1,5 +1,9 @@
 """Native setup and administrator-only options; no mobile route yet."""
+from datetime import timedelta
 import probatio
+
+from homeassistant.components.http.auth import async_sign_path
+from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID
 
 from hass_nabucasa import remote
 from homeassistant import config_entries
@@ -127,7 +131,24 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "autonomous", "recovery", "rotate_key"])
+        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "autonomous", "recovery", "rotate_key", "download_logs"])
+
+    async def async_step_download_logs(self, user_input=None):
+        admin = self._admin()
+        if admin is None:
+            return self.async_abort(reason="admin_required")
+        # Use the current administrator's HA refresh-token reference, not
+        # a content user or any newly issued administrative credential.
+        request = current_request.get()
+        refresh_id = request.get(KEY_HASS_REFRESH_TOKEN_ID)
+        refresh = self.hass.auth.async_get_refresh_token(refresh_id) if refresh_id else None
+        if refresh is None or refresh.user.id != admin.id:
+            return self.async_abort(reason="download_logs_unavailable")
+        from .connection_log import LOG_PATH
+        link = async_sign_path(self.hass, LOG_PATH, timedelta(minutes=2),
+                               refresh_token_id=refresh_id)
+        return self.async_abort(reason="download_logs",
+                                description_placeholders={"download_url": link})
 
     async def async_step_recovery(self, user_input=None):
         if self._admin() is None:

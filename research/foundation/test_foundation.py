@@ -735,6 +735,20 @@ def main():
     # The separate management grant menu must not exist.
     settings = start(admin, entry, OPTIONS)
     assert "native_management" not in settings["menu_options"]
+    assert "download_logs" in settings["menu_options"]
+    log_path = "/api/rak_ha/connection_logs"
+    expect("GET", log_path, 401)
+    expect("GET", log_path, (401, 403), token=ordinary)
+    expect("GET", "/api/rak_ha/v1/connect?secret=synthetic-never-export", 400)
+    result = submit(admin, settings, {"next_step_id": "download_logs"}, OPTIONS)
+    assert result["reason"] == "download_logs"
+    signed = result["description_placeholders"]["download_url"]
+    assert signed.startswith(log_path + "?authSig=")
+    logs = expect("GET", signed, 200)
+    assert logs["format"] == 1 and logs["capacity"] == 2000
+    assert any(e["stage"] == "websocket_upgrade" and e["result"] == "required_400" for e in logs["events"])
+    assert "synthetic-never-export" not in json.dumps(logs)
+    print("PASS: administrator-only redacted connection log download and signed menu link", flush=True)
     auto = menu(admin, entry, "autonomous")
     assert next(f for f in auto["data_schema"] if f["name"] == "allow")["default"] is True
     denied_auto = submit(admin, auto, {"allow": True, "confirm": False}, OPTIONS)

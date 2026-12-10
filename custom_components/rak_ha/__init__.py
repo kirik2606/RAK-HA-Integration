@@ -82,8 +82,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # persists for the HA process and returns unavailable without live entries.
     if GATEWAY_RUNTIME not in hass.data:
         from .gateway import GatewayView
+        from .connection_log import DownloadConnectionLogView
         gateway = GatewayView(hass)
         hass.http.register_view(gateway)
+        hass.http.register_view(DownloadConnectionLogView)
         hass.data[GATEWAY_RUNTIME] = gateway
     # HA setup, never a phone request, provisions the restricted server identity.
     if not gate.paused:

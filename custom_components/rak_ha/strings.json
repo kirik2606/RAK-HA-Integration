@@ -31,7 +31,8 @@
           "phones": "Manage phones",
           "autonomous": "Autonomous scenarios (master switch)",
           "recovery": "Backup recovery",
-          "rotate_key": "Rotate server key"
+          "rotate_key": "Rotate server key",
+          "download_logs": "Download logs"
         }
       },
       "addresses": {
@@ -106,7 +107,9 @@
       "recovery_paused": "Recovery hold enabled.",
       "recovery_resumed": "Stores verified and recovery hold released.",
       "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure.",
-      "key_rotated": "Key rotated. Recovery hold remains active."
+      "key_rotated": "Key rotated. Recovery hold remains active.",
+      "download_logs": "[Download connection log JSON]({download_url}). Link expires in 2 minutes. The log contains up to 2000 events since HA startup, without addresses, keys or vehicle data.",
+      "download_logs_unavailable": "Could not create download link. Reopen settings in an HA administrator session."
     }
   },
   "selector": {
