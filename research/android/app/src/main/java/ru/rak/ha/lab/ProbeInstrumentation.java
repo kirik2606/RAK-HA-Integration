@@ -10,7 +10,6 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.security.cert.*;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
 import okhttp3.*;
-import okio.ByteString;
 
 /** Disposable emulator fixture, NOT the RAK HA app or a production client. */
 public final class ProbeInstrumentation extends Instrumentation {
@@ -105,114 +103,50 @@ public final class ProbeInstrumentation extends Instrumentation {
         }
     }
 
-    private static final class Channel extends WebSocketListener implements AutoCloseable {
-        final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(128);
-        final CountDownLatch opened = new CountDownLatch(1);
-        final ByteBuffer input = ByteBuffer.allocate(131072);
-        final ByteBuffer app = ByteBuffer.allocate(131072);
-        final ByteBuffer output = ByteBuffer.allocate(65536);
-        final ByteBuffer empty = ByteBuffer.allocate(0);
-        final OkHttpClient client = new OkHttpClient.Builder()
-                .proxy(java.net.Proxy.NO_PROXY).connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS).followRedirects(false)
-                .followSslRedirects(false).build();
+    private static final class Channel implements AutoCloseable {
         final PinTrust trust;
-        SSLEngine engine;
-        WebSocket ws;
-        volatile boolean failed;
+        final OkHttpClient client;
+        final String origin;
+        String token;
         int rid;
-        Channel(String pin) { trust = new PinTrust(pin); }
-        @Override public void onOpen(WebSocket ws, Response response) { opened.countDown(); }
-        @Override public void onFailure(WebSocket ws, Throwable error, Response response) {
-            failed = true; queue.offer(new byte[0]); opened.countDown();
+        Channel(String pin, String origin) throws Exception {
+            this.origin = origin;
+            require(origin.startsWith("https://"));
+            trust = new PinTrust(pin);
+            SSLContext tls = SSLContext.getInstance("TLSv1.3");
+            tls.init(null, new TrustManager[]{trust}, null);
+            client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
+                .sslSocketFactory(tls.getSocketFactory(), trust)
+                .connectionSpecs(java.util.Collections.singletonList(new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+                    .tlsVersions(TlsVersion.TLS_1_3).build()))
+                .connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build();
         }
-        @Override public void onClosed(WebSocket ws, int code, String reason) {
-            failed = true; queue.offer(new byte[0]);
-        }
-        @Override public void onMessage(WebSocket ws, String text) { failed = true; ws.cancel(); queue.offer(new byte[0]); }
-        @Override public void onMessage(WebSocket ws, ByteString value) {
-            if (value.size() < 1 || value.size() > 16384 || !queue.offer(value.toByteArray())) {
-                failed = true; ws.cancel(); queue.offer(new byte[0]);
+        JSONObject post(String op, JSONObject body, int expected) throws Exception {
+            Request.Builder builder = new Request.Builder()
+                .url(origin + "/api/rak_ha/v2/" + op)
+                .post(RequestBody.create(body.toString(), MediaType.get("application/json")));
+            if (token != null) builder.header("X-RAK-Session", token);
+            try (Response response = client.newCall(builder.build()).execute()) {
+                require(response.code() == expected);
+                require(response.handshake() != null && response.handshake().tlsVersion() == TlsVersion.TLS_1_3);
+                byte[] raw = response.body().bytes();
+                require(raw.length > 0 && raw.length <= 65536);
+                return new JSONObject(new String(raw, StandardCharsets.UTF_8));
             }
-        }
-        void receive() throws Exception {
-            byte[] data = queue.poll(10, TimeUnit.SECONDS);
-            if (failed || data == null || data.length == 0 || data.length > input.remaining())
-                throw new SSLException("Invalid or closed transport");
-            input.put(data);
-        }
-        void tasks() {
-            Runnable task;
-            while ((task = engine.getDelegatedTask()) != null) task.run();
-        }
-        SSLEngineResult wrap(ByteBuffer source) throws Exception {
-            output.clear();
-            SSLEngineResult result = engine.wrap(source, output);
-            if (result.getStatus() != SSLEngineResult.Status.OK) throw new SSLException("TLS wrap");
-            output.flip();
-            while (output.hasRemaining()) {
-                byte[] part = new byte[Math.min(output.remaining(), 12000)];
-                output.get(part);
-                if (!ws.send(ByteString.of(part))) throw new SSLException("WS send");
-            }
-            return result;
-        }
-        SSLEngineResult unwrap() throws Exception {
-            for (int i=0; i<128; i++) {
-                input.flip();
-                SSLEngineResult result = engine.unwrap(input, app);
-                input.compact();
-                if (result.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) receive();
-                else if (result.getStatus() == SSLEngineResult.Status.OK) return result;
-                else throw new SSLException("TLS unwrap");
-            }
-            throw new SSLException("TLS frame budget");
         }
         void connect() throws Exception {
-            SSLContext context = SSLContext.getInstance("TLSv1.3");
-            context.init(null, new TrustManager[]{trust}, null);
-            engine = context.createSSLEngine("rak-ha.internal", 443);
-            engine.setUseClientMode(true);
-            engine.setEnabledProtocols(new String[]{"TLSv1.3"});
-            // Outer WS is confined to the emulator's reverse-mapped loopback.
-            ws = client.newWebSocket(new Request.Builder()
-                .url("ws://127.0.0.1:8123/api/rak_ha/v1/connect").build(), this);
-            require(opened.await(10, TimeUnit.SECONDS) && !failed);
-            engine.beginHandshake();
-            for (int i=0; i<128; i++) {
-                String status = engine.getHandshakeStatus().name();
-                if ("NOT_HANDSHAKING".equals(status) || "FINISHED".equals(status)) {
-                    require("TLSv1.3".equals(engine.getSession().getProtocol()));
-                    return;
-                }
-                if ("NEED_WRAP".equals(status)) wrap(empty);
-                else if ("NEED_TASK".equals(status)) tasks();
-                else if ("NEED_UNWRAP".equals(status) || "NEED_UNWRAP_AGAIN".equals(status)) unwrap();
-                else throw new SSLException("TLS handshake state");
-            }
-            throw new SSLException("TLS handshake budget");
-        }
-        byte[] exact(int size) throws Exception {
-            for (int i=0; app.position()<size; i++) {
-                if (i>=128) throw new SSLException("Response frame budget");
-                unwrap(); tasks();
-            }
-            app.flip();
-            byte[] value = new byte[size]; app.get(value); app.compact();
-            return value;
+            JSONObject data = post("session", new JSONObject(), 201);
+            require(data.getInt("api_version") == 2);
+            token = data.getString("session");
+            require(token.matches("[A-Za-z0-9_-]{43}"));
         }
         JSONObject call(String op, JSONObject fields) throws Exception {
             JSONObject request = fields == null ? new JSONObject() : fields;
             request.put("id", ++rid).put("op", op);
-            byte[] raw = request.toString().getBytes(StandardCharsets.UTF_8);
-            require(raw.length > 0 && raw.length <= 8192);
-            ByteBuffer data = ByteBuffer.allocate(raw.length+4).putInt(raw.length).put(raw);
-            data.flip();
-            while(data.hasRemaining()) wrap(data);
-            int size = ByteBuffer.wrap(exact(4)).getInt();
-            require(size > 0 && size <= 65536);
-            JSONObject response = new JSONObject(new String(exact(size), StandardCharsets.UTF_8));
+            JSONObject response = post(op, request, 200);
             require(response.getInt("id") == rid);
+            if ("session.close".equals(op)) token = null;
             return response;
         }
         JSONObject ok(String op, JSONObject fields) throws Exception {
@@ -224,7 +158,7 @@ public final class ProbeInstrumentation extends Instrumentation {
             require(!call(op, fields).getBoolean("ok"));
         }
         @Override public void close() {
-            if (ws != null) ws.cancel();
+            if (token != null) try { call("session.close", null); } catch (Exception ignored) {}
             client.dispatcher().executorService().shutdownNow();
             client.connectionPool().evictAll();
         }
@@ -238,7 +172,9 @@ public final class ProbeInstrumentation extends Instrumentation {
             if ("pair".equals(mode) || "wrong_pin".equals(mode)) {
                 JSONObject qr = new JSONObject(new String(unb64(args.getString("qr")), StandardCharsets.UTF_8));
                 String server = qr.getString("server_id"), pin = qr.getString("server_public_key");
-                try (Channel channel = new Channel(pin)) {
+                String origin = qr.getString("local_url");
+                require(qr.getInt("pairing_version") == 2);
+                try (Channel channel = new Channel(pin, origin)) {
                     if ("wrong_pin".equals(mode)) {
                         boolean rejected = false;
                         try { channel.connect(); } catch (Exception failure) { rejected = channel.trust.mismatch; }
@@ -246,7 +182,7 @@ public final class ProbeInstrumentation extends Instrumentation {
                     } else {
                         channel.connect();
                         JSONObject info = channel.ok("server.info", null);
-                        require(info.getInt("api_version") == 1 && server.equals(info.getString("server_id")));
+                        require(info.getInt("api_version") == 2 && server.equals(info.getString("server_id")));
                         channel.denied("vehicle.state", null);
                         createKey();
                         byte[] pub = publicKey();
@@ -262,7 +198,7 @@ public final class ProbeInstrumentation extends Instrumentation {
                         require(proof.getBoolean("approval_required"));
                         String clientId = proof.getString("client_id");
                         require(prefs.edit().putString("server", server).putString("pin", pin)
-                            .putString("client", clientId).commit());
+                            .putString("client", clientId).putString("origin", origin).commit());
                         result.putString("code", proof.getString("code"));
                         result.putString("client_id", clientId);
                     }
@@ -270,7 +206,7 @@ public final class ProbeInstrumentation extends Instrumentation {
             } else {
                 String server = prefs.getString("server", ""), pin = prefs.getString("pin", "");
                 String clientId = prefs.getString("client", "");
-                try (Channel channel = new Channel(pin)) {
+                try (Channel channel = new Channel(pin, prefs.getString("origin", ""))) {
                     channel.connect();
                     JSONObject info = channel.ok("server.info", null);
                     require(server.equals(info.getString("server_id")));
