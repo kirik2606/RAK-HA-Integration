@@ -32,6 +32,7 @@ MAX_STARTS = 60
 MAX_PEER_STARTS = 12
 START_WINDOW = 60
 SESSION_TTL = 900
+PENDING_TTL = 60
 REQUEST_TIMEOUT = 30
 
 
@@ -61,6 +62,7 @@ class RestGateway(HomeAssistantView):
         self.starts = deque()
         self._sweep_cancel = None
         self.running = False
+        self._next_refresh = 0
 
     async def start(self, store):
         self.running = True
@@ -71,6 +73,10 @@ class RestGateway(HomeAssistantView):
 
     async def _sweep(self, _now):
         self.prune()
+        store = self.hass.data.get(SECURITY_RUNTIME)
+        if store is not None and monotonic() >= self._next_refresh:
+            self._next_refresh = monotonic() + 1800
+            await self.listener.refresh(store)
 
     async def stop(self):
         self.running = False
@@ -131,8 +137,8 @@ class RestGateway(HomeAssistantView):
                             lambda entry: binding_generation(self.hass, entry),
                             self.autonomous_available)
         self.sessions[token] = ApiSession(protocol, peer, route, store, store.identity(),
-                                          monotonic() + SESSION_TTL)
-        return 201, {"api_version": 2, "session": token, "expires_in": SESSION_TTL}
+                                          monotonic() + PENDING_TTL)
+        return 201, {"api_version": 2, "session": token, "expires_in": PENDING_TTL}
 
     @staticmethod
     def response(status, data=None):
@@ -214,11 +220,19 @@ class RestGateway(HomeAssistantView):
                 async with asyncio.timeout(REQUEST_TIMEOUT):
                     result = await session.protocol.dispatch(raw)
                 record(stage, "ok" if result["ok"] else result["error"])
+                if operation == "auth.prove" and result["ok"]:
+                    session.deadline = monotonic() + SESSION_TTL
+                elif operation == "auth.challenge":
+                    # Reauthentication resets the previous authenticated grant.
+                    session.deadline = monotonic() + PENDING_TTL
                 return self.response(200, result)
             except ProtocolError:
                 session.protocol.close()
                 record("http_request", "protocol_error")
                 return self.response(400)
+            except asyncio.CancelledError:
+                session.protocol.close()
+                raise
             except (TimeoutError, ConnectionError):
                 session.protocol.close()
                 record("http_request", "interrupted")

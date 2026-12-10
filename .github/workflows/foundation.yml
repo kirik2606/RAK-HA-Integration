@@ -57,6 +57,10 @@ jobs:
         run: |
           docker cp research/foundation/test_pairing.py rak-ha-foundation-lab:/config/test_pairing.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_pairing.py
+      - name: Test standalone HTTPS listener, port conflict and certificate renewal
+        run: |
+          docker cp research/foundation/test_https_listener.py rak-ha-foundation-lab:/config/test_https_listener.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_https_listener.py
       - name: Test bounded TLS and QR selector
         run: |
           docker cp research/foundation/test_transport.py rak-ha-foundation-lab:/config/test_transport.py

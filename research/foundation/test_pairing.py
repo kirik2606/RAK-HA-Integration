@@ -25,7 +25,7 @@ class TestPairing(unittest.IsolatedAsyncioTestCase):
         self.channel = b"x" * 32
 
     async def issue(self):
-        return await self.pairing.issue("car-a", "http://192.0.2.1:8123",
+        return await self.pairing.issue("car-a", "https://192.168.0.2:8443",
                                         "https://example.invalid", ("vehicle.read",))
 
     async def begin(self, qr):

@@ -254,6 +254,9 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
         if not self._available() or self._pairing() is None:
             return self.async_abort(reason="security_unavailable")
         try:
+            gateway = self.hass.data.get(GATEWAY_RUNTIME)
+            if gateway is not None:
+                await gateway.listener.refresh(self._runtime())
             await ensure_management(self.hass, self.config_entry.entry_id)
             self._invitation = await self._pairing().issue(
                 self.config_entry.entry_id,

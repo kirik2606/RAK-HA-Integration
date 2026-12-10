@@ -3,6 +3,7 @@ import asyncio
 from ipaddress import ip_address
 import socket
 from urllib.parse import urlsplit
+from time import monotonic
 
 from aiohttp import web
 from homeassistant.components import network
@@ -69,10 +70,14 @@ class LocalHttps:
         self.port = None
         self.addresses = []
         self.failure = None
+        self.context = None
+        self.identity = None
+        self.refresh_at = 0
+        self.certificate_pem = None
         self.lock = asyncio.Lock()
 
     def origin(self, hint=""):
-        if self.port is None or not self.addresses:
+        if self.port is None or not self.addresses or self.failure is not None:
             return ""
         # Preserve a known configured HA interface as a routing hint, never
         # its old HTTP port. Otherwise prefer HA's default enabled adapter.
@@ -91,7 +96,18 @@ class LocalHttps:
             runner = None
             try:
                 self.addresses = await discover_addresses(self.hass)
-                context, _ = await security.async_tls_context(self.addresses)
+                context, pem = await security.async_tls_context(("127.0.0.1", *self.addresses))
+                self.context = context
+                self.certificate_pem = pem
+                self.identity = security.identity()
+                self.refresh_at = monotonic() + 86400
+                # New handshakes select the current renewed context. Existing
+                # TLS connections are unaffected. The callback also runs for
+                # IP literals without a DNS SNI name.
+                def select_context(ssl_object, _name, _initial_context):
+                    if self.context is not None:
+                        ssl_object.context = self.context
+                context.sni_callback = select_context
                 previous = await self.store.async_load()
                 saved = previous.get("port") if isinstance(previous, dict) else None
                 sock = choose_socket(saved)
@@ -118,6 +134,25 @@ class LocalHttps:
                     sock.close()
                 self.failure = "listener_start_failed"
 
+    async def refresh(self, security, *, force=False):
+        async with self.lock:
+            if self.runner is None or not security.ready:
+                return
+            try:
+                addresses = await discover_addresses(self.hass)
+                if (force or addresses != self.addresses or security.identity() != self.identity
+                        or monotonic() >= self.refresh_at):
+                    context, pem = await security.async_tls_context(("127.0.0.1", *addresses))
+                    self.context = context
+                    self.certificate_pem = pem
+                    self.identity = security.identity()
+                    self.addresses = addresses
+                    self.refresh_at = monotonic() + 86400
+                self.failure = None if self.addresses else "no_enabled_lan_ipv4"
+            except Exception:
+                # The currently installed certificate remains active.
+                self.failure = "listener_refresh_failed"
+
     async def stop(self):
         async with self.lock:
             runner, self.runner = self.runner, None
@@ -125,3 +160,4 @@ class LocalHttps:
             self.addresses = []
             if runner is not None:
                 await runner.cleanup()
+            self.context = self.identity = self.certificate_pem = None
