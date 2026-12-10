@@ -179,6 +179,30 @@ class Commands(IsolatedAsyncioTestCase):
             await self.ledger.async_reserve_auto_stop(self.scope, scenario_id=identifier,
                 trigger=rule, now=now + timedelta(minutes=5))
 
+    async def test_new_native_actions_use_only_fixed_service_and_journal(self):
+        self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
+        for action in ("guard_on", "guard_off", "notify"):
+            identifier = str(uuid4())
+            spec = {"action": action, "trigger": {"type": "time"}}
+            target = "button.synthetic_" + action
+            if action == "notify":
+                spec["action_params"] = {"title": "Synthetic", "message": "Battery low"}
+                target = "persistent_notification.create"
+            await run_native_start(hass, self.ledger, self.scope, identifier, spec,
+                                   lambda: (None, target))
+            if action == "notify":
+                hass.services.async_call.assert_awaited_with("persistent_notification", "create",
+                    {"title": "Synthetic", "message": "Battery low",
+                     "notification_id": "rak_ha_" + identifier}, blocking=True)
+            else:
+                hass.services.async_call.assert_awaited_with("button", "press",
+                    {"entity_id": target}, blocking=True)
+            row = self.ledger.journal(self.scope)[-1]
+            self.assertEqual((row["action"], row["status"], row["scenario_id"]), (action, "sent", identifier))
+        self.assertEqual(hass.services.async_call.await_count, 3)
+        self.assertEqual(self.ledger._data["vehicles"][self.scope]["starts"], [])
+
     async def test_native_movement_blocks_without_reservation(self):
         self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
         hass = SimpleNamespace(data={}, services=SimpleNamespace(async_call=AsyncMock()))
@@ -251,7 +275,7 @@ class Scenarios(TestCase):
         for count in (10, -1):
             with self.assertRaises(InvalidScenario):
                 validate_scenario(self.spec(), count)
-        for action in ("guard_off", "guard_on", "button.press", "sms"):
+        for action in ("button.press", "sms", "notify"):
             spec = self.spec()
             spec["action"] = action
             with self.assertRaises(InvalidScenario):
@@ -264,6 +288,19 @@ class Scenarios(TestCase):
         spec["conditions"]["children"] *= 6
         with self.assertRaises(InvalidScenario):
             validate_scenario(spec, 0)
+
+    def test_notification_plain_text_and_closed_parameters(self):
+        spec = self.spec()
+        spec["action"] = "notify"
+        spec["action_params"] = {"title": "Synthetic", "message": "Low battery"}
+        self.assertTrue(validate_scenario(spec, 0)["valid"])
+        for bad in ({"title": "x", "message": "{{ states('sensor.secret') }}"},
+                    {"title": "x", "message": "{% set a=1 %}"},
+                    {"title": "x", "message": "x", "service": "button.press"},
+                    {"title": "x", "message": "x" * 1001}):
+            spec["action_params"] = bad
+            with self.assertRaises(InvalidScenario):
+                validate_scenario(spec, 0)
 
     def test_depth_and_unknown_values(self):
         spec = self.spec()

@@ -176,6 +176,29 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         caps = c.call("capabilities")["result"]
         assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
         assert c.call("scenario.list")["ok"]
+        assert caps["scenario_schema_version"] == 1
+        catalog = c.call("scenario.schema")["result"]
+        assert catalog["schema_version"] == 1
+        assert {a["id"] for a in catalog["actions"] if a["available"]} == {
+            "start", "stop", "guard_on", "guard_off", "notify"}
+        assert {t["id"] for t in catalog["triggers"]} == {"time", "interval", "transition", "threshold"}
+        assert any(f["id"] == "battery_voltage" and f["available"] and f["unit"] == "V"
+                   for f in catalog["fields"])
+        for action in ("guard_on", "guard_off", "notify"):
+            spec = {"name": "Synthetic dynamic " + action,
+                    "trigger": {"type": "time", "at": "08:00", "weekdays": [0]},
+                    "conditions": None, "action": action}
+            if action == "notify":
+                spec["action_params"] = {"title": "Synthetic", "message": "Low battery"}
+            assert not c.call("scenario.create", spec=spec)["ok"]
+            result = c.call("scenario.create_dynamic", spec=spec)["result"]
+            sid = result["scenario_id"]
+            assert result["enabled"] is False
+            assert not c.call("scenario.get", scenario_id=sid)["result"]["supported"]
+            assert c.call("scenario.get_dynamic", scenario_id=sid)["result"]["spec"] == spec
+            assert not c.call("scenario.enable", scenario_id=sid)["ok"]
+            assert c.call("scenario.delete", scenario_id=sid, confirm=True)["ok"]
+        print("PASS: dynamic catalog and five action compatibility, new native scenarios disabled", flush=True)
         # Exercise every supported sensor through the production endpoint.
         stem = selected_label.replace("-", "_")
         overrides = (
@@ -231,6 +254,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert submit(admin, phone, {"permissions": ["vehicle_read"], "revoke": False,
                                      "confirm": True}, options)["reason"] == "phone_saved"
         assert not c.call("scenario.list")["ok"]
+        assert not c.call("scenario.schema")["ok"]
         assert not c.call("vehicle.location")["ok"]
         assert c.call("session.close")["ok"]
     print("PASS: actual component endpoint pair/auth/read and scope checks", flush=True)
