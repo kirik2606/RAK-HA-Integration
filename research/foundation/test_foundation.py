@@ -456,6 +456,74 @@ def test_native_autonomous_start(admin, entry, label):
     print("PASS: actual native HA trigger, moving veto, reported zero, one synthetic start, durable limit", flush=True)
 
 
+def test_native_extended_actions(admin, entry, label):
+    """Real isolated HA triggers; only synthetic buttons and a HA notification."""
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": True, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    stem = label.replace("-", "_")
+    battery = "sensor." + stem + "_battery_voltage"
+    speed = "sensor." + stem + "_speed"
+    old_speed = expect("GET", "/api/states/" + speed, 200, token=admin)
+    old_battery = expect("GET", "/api/states/" + battery, 200, token=admin)
+    def set_state(entity, value, attrs):
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": str(value), "attributes": attrs})
+    # The explicit owner decision removes vehicle-state vetoes for these
+    # actions only. The strict start/stop tests run separately.
+    set_state(speed, 42, {"unit_of_measurement": "km/h"})
+    initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+    expected = dict(initial)
+    for action in ("guard_on", "guard_off", "notify"):
+        set_state(battery, 12.5, {})
+        compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile",
+                           operation=action)["result"]
+        key = compiled["id"]
+        identifier = key.removeprefix("rak_ha_")
+        path = "/api/config/automation/config/" + key
+        compiled["triggers"] = [{"trigger": "numeric_state", "entity_id": battery, "below": 12}]
+        expect("POST", path, 200, token=admin, body=compiled)
+        await_entity(admin, key, present=True)
+        saved = expect("GET", path, 200, token=admin)
+        assert ws_call(admin, type="rak_ha_foundation_lab/ownership", operation="ack",
+                       config=saved)["result"]["owns"]
+        entity = current_entity(admin, key)["entity_id"]
+        expect("POST", "/api/services/automation/turn_on", 200, token=admin,
+               body={"entity_id": entity})
+        data = {"scenario_id": identifier, "operation": action}
+        if action == "notify":
+            data["action_params"] = {"title": "Synthetic", "message": "Battery low"}
+        expect("POST", "/api/services/rak_ha/execute_scenario", (400, 500), token=admin, body=data)
+        set_state(battery, 11.5, {})
+        for _ in range(40):
+            status = container_python(
+                "from pathlib import Path; import json; "
+                "d=json.loads(Path('/config/.storage/rak_ha.execution').read_bytes())['data']; "
+                "print(','.join(r['status'] for v in d['vehicles'].values() for r in v['journal'] "
+                "if r.get('scenario_id')==" + repr(identifier) + "))")
+            if status == "sent":
+                break
+            time.sleep(0.25)
+        else:
+            raise AssertionError("Native extended action not recorded as sent: " + action)
+        if action != "notify":
+            name = label + ":" + action
+            expected[name] = expected.get(name, 0) + 1
+        else:
+            notifications = ws_call(admin, type="persistent_notification/get")["result"]
+            assert any(n["notification_id"] == key and n["title"] == "Synthetic"
+                       and n["message"] == "Battery low" for n in notifications)
+            expect("POST", "/api/services/persistent_notification/dismiss", 200,
+                   token=admin, body={"notification_id": key})
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == expected
+        expect("DELETE", path, 200, token=admin)
+        await_entity(admin, key, present=False)
+    set_state(speed, old_speed["state"], old_speed["attributes"])
+    set_state(battery, old_battery["state"], old_battery["attributes"])
+    grant = menu(admin, entry, "autonomous")
+    assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
+    print("PASS: actual native guard on/off synthetic counters and HA notification; direct invocation denied", flush=True)
+
+
 def test_native_autonomous_stop(admin, entry, label):
     """Only HA-native conditions and a disposable cancellation counter."""
     grant = menu(admin, entry, "autonomous")
@@ -694,6 +762,7 @@ def main():
     test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
     test_native_autonomous_start(admin, entry, choices[0]["label"])
     test_native_autonomous_stop(admin, entry, choices[0]["label"])
+    test_native_extended_actions(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
     test_known_restore_hold(admin, entry)
     test_server_key_rotation(admin, entry)

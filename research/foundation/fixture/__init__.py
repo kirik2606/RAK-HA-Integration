@@ -186,7 +186,7 @@ async def lab_journal(hass, connection, msg):
 
 @websocket_api.websocket_command({
     "type": "rak_ha_foundation_lab/native_compile",
-    probatio.Optional("operation", default="start"): probatio.In(("start", "stop")),
+    probatio.Optional("operation", default="start"): probatio.In(("start", "stop", "guard_on", "guard_off", "notify")),
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -203,8 +203,10 @@ async def lab_native_compile(hass, connection, msg):
             "trigger": {"type": "time", "at": "08:00", "weekdays": [0, 1]},
             "conditions": {"field": "ignition", "operator": "eq", "value": False},
             "action": msg["operation"]}
-    if msg["operation"] == "stop":
+    if msg["operation"] != "start":
         spec["conditions"] = None
+    if msg["operation"] == "notify":
+        spec["action_params"] = {"title": "Synthetic", "message": "Battery low"}
     entry = entries[0]
     binding = {**entry.data, "entry_id": entry.entry_id}
     scenario_id = await hass.data[SCENARIO_RUNTIME].reserve(binding)
