@@ -61,11 +61,11 @@ jobs:
         run: |
           docker cp research/foundation/test_https_listener.py rak-ha-foundation-lab:/config/test_https_listener.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_https_listener.py
-      - name: Test bounded TLS and QR selector
+      - name: Test native QR selector
         run: |
           docker cp research/foundation/test_transport.py rak-ha-foundation-lab:/config/test_transport.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_transport.py
-      - name: Test independent HTTPS and inner TLS with HA proxy middleware
+      - name: Test HTTPS and HA proxy middleware
         run: |
           docker cp research/foundation/test_network_policy.py rak-ha-foundation-lab:/config/test_network_policy.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_network_policy.py
@@ -77,7 +77,7 @@ jobs:
         run: |
           docker cp research/foundation/test_sessions.py rak-ha-foundation-lab:/config/test_sessions.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_sessions.py
-      - name: Test encrypted protocol
+      - name: Test strict HTTPS operation dispatcher
         run: |
           docker cp research/foundation/test_protocol.py rak-ha-foundation-lab:/config/test_protocol.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_protocol.py
