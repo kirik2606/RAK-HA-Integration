@@ -264,7 +264,16 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("scenario.schema")["ok"]
         assert not c.call("vehicle.location")["ok"]
         assert c.call("session.close")["ok"]
-    print("PASS: actual component endpoint pair/auth/read and scope checks", flush=True)
+    events = expect("GET", "/api/rak_ha/connection_logs", 200, token=admin)["events"]
+    for stage, result in (("websocket_upgrade", "accepted_101"), ("inner_tls", "accepted"),
+                          ("server.info", "ok"), ("auth.prove", "ok"),
+                          ("auth.prove", "forbidden"), ("capabilities", "ok")):
+        assert any(e["stage"] == stage and e["result"] == result for e in events), stage
+    for secret in (qr["invitation"], qr["server_public_key"], client):
+        assert secret not in json.dumps(events)
+    assert all(set(e) == {"utc", "attempt", "elapsed_ms", "route", "scheme", "stage", "result"}
+               for e in events)
+    print("PASS: actual component endpoint pair/auth/read and scope checks; redacted connection stages", flush=True)
     with channel(certificate, qr) as c:
         assert login(c, client)["ok"]
         assert c.call("capabilities")["result"]["permissions"] == ["vehicle.read"]

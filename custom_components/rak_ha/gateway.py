@@ -22,6 +22,7 @@ from .history import History
 from .journal import Journal
 from .source_commands import CommandInspection
 from .network_policy import network_peer
+from .connection_log import ConnectionLog
 
 MAX_CONNECTIONS = 8
 MAX_PER_PEER = 2
@@ -68,6 +69,7 @@ class GatewayView(HomeAssistantView):
     def __init__(self, hass):
         self.hass = hass
         self.admission = Admission()
+        self.connection_log = ConnectionLog()
         self._cert_lock = asyncio.Lock()
         self._certificate = None
 
@@ -97,31 +99,42 @@ class GatewayView(HomeAssistantView):
             return current[3], current[4]
 
     async def get(self, request):
+        cloud = remote.is_cloud_request.get()
+        record = self.connection_log.begin(request, cloud)
         peer = network_peer(request, self.hass.http.trusted_proxies,
-                            cloud=remote.is_cloud_request.get(), mobile=True)
+                            cloud=cloud, mobile=True)
         if peer is None:
+            record("network_policy", "denied_403")
             return web.Response(status=403, text="RAK HA: network policy denied")
+        record("network_policy", "accepted")
         ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
         if not ws.can_prepare(request).ok:
+            record("websocket_upgrade", "required_400")
             return web.Response(status=400, text="RAK HA: WebSocket upgrade required")
         # Ignore URL query and cookies completely. Neither is used for
         # authentication. Browser-origin upgrades, HA bearer credentials,
         # request bodies and forwarded metadata are still rejected.
         if request.can_read_body or any(name in request.headers for name in (
                 "Origin", "Authorization", "Forwarded")):
+            record("websocket_upgrade", "unsupported_headers_or_body_403")
             return web.Response(status=403, text="RAK HA: unsupported WebSocket request")
         store = self.hass.data.get(SECURITY_RUNTIME)
         pairing = self.hass.data.get(PAIRING_RUNTIME)
         if store is None or pairing is None or not self.live(store, pairing):
+            record("runtime", "unavailable_503")
             return web.Response(status=503)
         if not self.admission.acquire(peer):
+            record("admission", "limited_429")
             return web.Response(status=429)
+        record("admission", "accepted")
         try:
             try:
                 identity = store.identity()
                 context, _pem = await self.tls_context(store)
             except SecurityStorageError:
+                record("certificate", "unavailable_503")
                 return web.Response(status=503)
+            record("certificate", "ready")
 
             def live_connection():
                 # A rotated key must invalidate even an idle, unpaired
@@ -129,8 +142,14 @@ class GatewayView(HomeAssistantView):
                 return self.live(store, pairing) and store.identity() == identity
 
             if not live_connection():
+                record("runtime", "changed_503")
                 return web.Response(status=503)
-            await ws.prepare(request)
+            try:
+                await ws.prepare(request)
+            except Exception:
+                record("websocket_upgrade", "failed")
+                raise
+            record("websocket_upgrade", "accepted_101")
             try:
                 async with asyncio.timeout(300):
                     await serve_encrypted(
@@ -144,13 +163,20 @@ class GatewayView(HomeAssistantView):
                         command_inspection=CommandInspection(self.hass),
                         generation=lambda entry: binding_generation(self.hass, entry),
                         autonomous_available=self.autonomous_available,
+                        diagnostic=record,
                     )
             except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
-                    ConnectionError):
-                # No payloads or credential values in logs/errors.
-                pass
+                    ConnectionError) as error:
+                # Fixed classifications, not exception messages.
+                reason = ("tls_error" if isinstance(error, ssl.SSLError)
+                          else "timeout" if isinstance(error, TimeoutError)
+                          else "protocol_error" if isinstance(error, ProtocolError)
+                          else "transport_error" if isinstance(error, TransportError)
+                          else "connection_error")
+                record("connection", reason)
             finally:
                 await ws.close()
+                record("connection", "closed")
             return ws
         finally:
             self.admission.release(peer)
