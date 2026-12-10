@@ -391,6 +391,32 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         expect("POST", "/api/services/automation/reload", 200, token=admin, body={})
         assert c.call("scenario.get", scenario_id=identifier)["result"]["enabled"] is False
         assert c.call("scenario.delete", scenario_id=identifier, confirm=True)["ok"]
+    # Regression: source battery_voltage has no HA unit attribute.
+    # All operations below create disabled native automations only.
+    with channel(production_certificate, qr, PRODUCTION_URL) as c:
+        assert login(c, client)["ok"]
+        for field in ("battery_voltage", "outside_temperature", "engine_temperature"):
+            threshold = {"name": "Synthetic unitless " + field,
+                         "trigger": {"type": "threshold", "field": field,
+                                     "direction": "below", "value": 11.8, "hold_seconds": 5},
+                         "conditions": {"field": field, "operator": "gt", "value": -40},
+                         "action": "start"}
+            created = c.call("scenario.create", spec=threshold)
+            assert created["ok"], "Known unitless numeric sensor rejected: " + field
+            sid = created["result"]["scenario_id"]
+            assert created["result"]["enabled"] is False
+            detail = c.call("scenario.get", scenario_id=sid)["result"]
+            assert detail["supported"] and detail["spec"] == threshold
+            assert c.call("scenario.delete", scenario_id=sid, confirm=True)["ok"]
+        for field in ("temperature", "odometer"):
+            # Explicit Fahrenheit or invalid unit must not be interpreted
+            # as a canonical Celsius/km threshold.
+            bad = {"name": "Synthetic incompatible unit", "trigger": {
+                "type": "threshold", "field": field, "direction": "below",
+                "value": 10, "hold_seconds": 0}, "conditions": None, "action": "start"}
+            assert not c.call("scenario.create", spec=bad)["ok"]
+        assert c.call("scenario.list")["result"]["scenarios"] == []
+    print("PASS: native unitless numeric scenarios, roundtrip, disabled creation and incompatible-unit denial", flush=True)
     # Simulate the prior 1.0.0 persisted normal admin delegation and migrate.
     # A revoked phone and a restricted active phone already exist.
     before = ws_call(admin, type="rak_ha_foundation_lab/management_migration",

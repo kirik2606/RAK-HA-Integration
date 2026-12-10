@@ -1,8 +1,12 @@
 """Pure candidate compiler checks; real HA config roundtrip is separate."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 from custom_components.rak_ha.native_scenarios import compile_native, action_matches, logical_spec
-from custom_components.rak_ha.scenarios import InvalidScenario
+from custom_components.rak_ha.scenarios import InvalidScenario, NUMERIC_FIELDS
+from custom_components.rak_ha.native_scenarios import native_entity, native_unit_matches
+from custom_components.rak_ha.telemetry import FIELDS, project
 
 
 class NativeTests(unittest.TestCase):
@@ -15,6 +19,25 @@ class NativeTests(unittest.TestCase):
 
     def resolve(self, field):
         return ("binary_sensor." if field in ("ignition", "guard", "central_lock") else "sensor.") + "synthetic_" + field
+
+    def test_known_missing_native_units_without_relaxing_safety_snapshot(self):
+        for key in sorted(NUMERIC_FIELDS):
+            field = FIELDS[key]
+            for attrs in ({}, {"unit_of_measurement": field.unit}):
+                state = SimpleNamespace(attributes=attrs)
+                hass = SimpleNamespace(states=SimpleNamespace(get=lambda entity: state))
+                with patch("custom_components.rak_ha.native_scenarios.resolve_entity",
+                           return_value="sensor.synthetic_" + key):
+                    self.assertEqual(native_entity(hass, {}, key), "sensor.synthetic_" + key)
+                self.assertTrue(native_unit_matches(state, key))
+            for attrs in ({"unit_of_measurement": "unexpected"}, {"unit_of_measurement": ""}):
+                self.assertFalse(native_unit_matches(SimpleNamespace(attributes=attrs), key))
+            self.assertFalse(native_unit_matches(None, key))
+        from datetime import datetime, timezone
+        for key in ("speed", "rpm"):
+            state = SimpleNamespace(attributes={}, state="0", last_updated=datetime.now(timezone.utc))
+            self.assertEqual(project(state, FIELDS[key])["quality"], "invalid")
+        self.assertFalse(native_unit_matches(SimpleNamespace(attributes={}), "sim_balance"))
 
     def test_native_shape(self):
         key = str(uuid4())
