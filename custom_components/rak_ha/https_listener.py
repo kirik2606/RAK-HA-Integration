@@ -62,10 +62,10 @@ async def discover_addresses(hass):
 
 
 class LocalHttps:
-    def __init__(self, hass, handler):
+    def __init__(self, hass, handler, *, port_key=PORT_KEY):
         self.hass = hass
         self.handler = handler
-        self.store = Store(hass, 1, PORT_KEY, private=True, atomic_writes=True)
+        self.store = Store(hass, 1, port_key, private=True, atomic_writes=True)
         self.runner = None
         self.port = None
         self.addresses = []

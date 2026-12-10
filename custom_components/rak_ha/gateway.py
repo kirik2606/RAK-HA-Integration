@@ -29,7 +29,7 @@ SESSION_HEADER = "X-RAK-Session"
 MAX_SESSIONS = 64
 MAX_PER_PEER = 8
 MAX_STARTS = 60
-MAX_PEER_STARTS = 12
+MAX_PEER_STARTS = 24
 START_WINDOW = 60
 SESSION_TTL = 900
 PENDING_TTL = 60
@@ -54,10 +54,10 @@ class RestGateway(HomeAssistantView):
     requires_auth = False
     cors_allowed = False
 
-    def __init__(self, hass):
+    def __init__(self, hass, *, port_key=None):
         self.hass = hass
         self.connection_log = ConnectionLog()
-        self.listener = LocalHttps(hass, self.local_post)
+        self.listener = LocalHttps(hass, self.local_post, **({'port_key': port_key} if port_key else {}))
         self.sessions = {}
         self.starts = deque()
         self._sweep_cancel = None
@@ -201,7 +201,7 @@ class RestGateway(HomeAssistantView):
             return self.response(400)
         self.prune()
         token = request.headers.get(SESSION_HEADER, "")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        if len(request.headers.getall(SESSION_HEADER, [])) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return self.response(403)
         session = self.sessions.get(token)
         if session is None or session.peer != peer or session.route != route or not self.live(session):

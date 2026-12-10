@@ -605,11 +605,8 @@ def test_native_autonomous_stop(admin, entry, label):
 
 def test_known_restore_hold(admin, entry):
     """Durable known-restore lock: no production restart or vehicle commands."""
-    flow = menu(admin, entry, "recovery")
-    denied = submit(admin, flow, {"hold": True, "confirm": False}, OPTIONS)
-    assert denied["errors"]["confirm"] == "confirmation_required"
-    paused = submit(admin, denied, {"hold": True, "confirm": True}, OPTIONS)
-    assert paused["reason"] == "recovery_paused"
+    assert "recovery" not in start(admin, entry, OPTIONS)["menu_options"]
+    assert ws_call(admin, type="rak_ha_foundation_lab/hold")["result"]["paused"]
     marker = "/config/.storage/rak_ha.recovery.pending"
     assert container_python("from pathlib import Path; print(Path(" + repr(marker) + ").exists())") == "True"
     def blocked():
@@ -640,47 +637,10 @@ def test_known_restore_hold(admin, entry):
     print("PASS: known restore hold, fail closed across reload/restart, explicit admin review and verified resume", flush=True)
 
 
-def test_server_key_rotation(admin, entry):
-    """Actual HA admin flow, synthetic QR, no command or live car."""
-    assert menu(admin, entry, "rotate_key")["reason"] == "recovery_unavailable"
-    def new_qr():
-        form = menu(admin, entry, "pair")
-        fields = {f["name"]: f for f in form["data_schema"]}
-        qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
-        return form, qr
-    form, old = new_qr()
-    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
-                    invitation_id=old["invitation_id"], invitation=old["invitation"],
-                    server_id=old["server_id"])
-    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
-    assert container_python("from pathlib import Path; import json; print(bool(json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']['native_grants']))") == "True"
-    hold = menu(admin, entry, "recovery")
-    assert submit(admin, hold, {"hold": True, "confirm": True}, OPTIONS)["reason"] == "recovery_paused"
-    rotation = menu(admin, entry, "rotate_key")
-    denied = submit(admin, rotation, {"confirm": False}, OPTIONS)
-    assert denied["errors"]["confirm"] == "confirmation_required"
-    assert submit(admin, denied, {"confirm": True}, OPTIONS)["reason"] == "key_rotated"
-    assert menu(admin, entry, "phones")["reason"] == "no_phones"
-    assert container_python(
-        "from pathlib import Path; import json; "
-        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes())['data']; "
-        "print(bool(d['native_grants']) and all(c['revoked'] for c in d['clients'].values()))"
-    ) == "True"
-    hold = menu(admin, entry, "recovery")
-    assert submit(admin, hold, {"hold": False, "confirm": True}, OPTIONS)["reason"] == "recovery_resumed"
-    form, new = new_qr()
-    assert new["server_id"] == old["server_id"]
-    assert new["server_public_key"] != old["server_public_key"]
-    proof = ws_call(admin, type="rak_ha_foundation_lab/prove",
-                    invitation_id=new["invitation_id"], invitation=new["invitation"],
-                    server_id=new["server_id"])
-    assert submit(admin, form, {"code": proof["result"]["code"]}, OPTIONS)["reason"] == "pairing_complete"
-    phones = menu(admin, entry, "phones")
-    choices = next(f for f in phones["data_schema"] if f["name"] == "client")["selector"]["select"]["options"]
-    assert len(choices) == 1
-    phone = submit(admin, phones, {"client": choices[0]["value"]}, OPTIONS)
-    assert submit(admin, phone, {"permissions": [], "revoke": True, "confirm": True}, OPTIONS)["reason"] == "phone_saved"
-    print("PASS: server key rotation, global revocation, stable identity and new QR pairing", flush=True)
+def test_simplified_menu(admin, entry):
+    options = start(admin, entry, OPTIONS)["menu_options"]
+    assert set(options) == {"addresses", "pair", "phones", "autonomous", "download_logs"}
+    print("PASS: simplified menu, recovery only during an active hold", flush=True)
 
 
 def main():
@@ -700,8 +660,7 @@ def main():
     choices = selection(flow)
     assert len(choices) == 2, "Two synthetic vehicles expected"
     selected = choices[0]["value"]
-    data = {"vehicle": selected, "local_url": "http://127.0.0.1:8123",
-            "external_url": "http://example.invalid"}
+    data = {"vehicle": selected, "external_url": "http://example.invalid"}
     invalid = submit(admin, flow, data)
     assert invalid["type"] == "form" and invalid["errors"]["external_url"] == "invalid_external_url"
     data["external_url"] = "https://example.invalid"
@@ -712,25 +671,25 @@ def main():
     duplicate = submit(admin, start(admin, "rak_ha"), data)
     assert duplicate["type"] == "abort" and duplicate["reason"] == "already_configured"
     opt = submit(admin, start(admin, entry, OPTIONS), {"next_step_id": "addresses"}, OPTIONS)
-    bad = submit(admin, opt, {"local_url": "http://user:pass@example.invalid",
-                               "external_url": ""}, OPTIONS)
-    assert bad["type"] == "form" and bad["errors"]["local_url"] == "invalid_local_url"
-    good = submit(admin, bad, {"local_url": "http://192.0.2.1:8123",
-                              "external_url": "https://example.invalid"}, OPTIONS)
+    bad = submit(admin, opt, {"external_url": "http://user:pass@example.invalid"}, OPTIONS)
+    assert bad["type"] == "form" and bad["errors"]["external_url"] == "invalid_external_url"
+    good = submit(admin, bad, {"external_url": "https://example.invalid"}, OPTIONS)
     assert good["type"] == "create_entry"
     opt = submit(admin, start(admin, entry, OPTIONS), {"next_step_id": "addresses"}, OPTIONS)
     fields = {f["name"]: f for f in opt["data_schema"]}
-    assert fields["local_url"]["default"] == "http://192.0.2.1:8123"
+    assert "local_url" not in fields
+    assert opt["description_placeholders"]["local_url"].startswith("https://")
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
     expect("GET", "/api/rak_ha/v1/health", 404, token=admin)
     states = expect("GET", "/api/states", 200, token=admin)
     assert not any(s["entity_id"].startswith("rak_ha.") for s in states)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
-    assert diag["data"] == {
-        "stage": "api_v1", "binding_available": True, "pairing_available": True,
-        "api_available": True, "commands_available": False, "scenarios_available": True,
-    }
+    assert diag["data"]["stage"] == "api_v2"
+    assert diag["data"]["binding_available"] and diag["data"]["pairing_available"]
+    assert diag["data"]["api_available"] and diag["data"]["scenarios_available"]
+    assert not diag["data"]["commands_available"]
+    assert diag["data"]["local_https_available"] and diag["data"]["local_https_port"] >= 1024
     # Master switch defaults to enabled for new installations.
     # The separate management grant menu must not exist.
     settings = start(admin, entry, OPTIONS)
@@ -739,14 +698,14 @@ def main():
     log_path = "/api/rak_ha/connection_logs"
     expect("GET", log_path, 401)
     expect("GET", log_path, (401, 403), token=ordinary)
-    expect("GET", "/api/rak_ha/v1/connect?secret=synthetic-never-export", 400)
+    expect("POST", "/api/rak_ha/v2/session?secret=synthetic-never-export", 403, body={})
     result = submit(admin, settings, {"next_step_id": "download_logs"}, OPTIONS)
     assert result["reason"] == "download_logs"
     signed = result["description_placeholders"]["download_url"]
     assert signed.startswith(log_path + "?authSig=")
     logs = expect("GET", signed, 200)
-    assert logs["format"] == 1 and logs["capacity"] == 2000
-    assert any(e["stage"] == "websocket_upgrade" and e["result"] == "required_400" for e in logs["events"])
+    assert logs["format"] == 2 and logs["capacity"] == 2000
+    assert any(e["stage"] == "network_policy" and e["result"] == "denied_403" for e in logs["events"])
     assert "synthetic-never-export" not in json.dumps(logs)
     print("PASS: administrator-only redacted connection log download and signed menu link", flush=True)
     auto = menu(admin, entry, "autonomous")
@@ -756,8 +715,7 @@ def main():
     granted = submit(admin, denied_auto, {"allow": True, "confirm": True}, OPTIONS)
     assert granted["type"] == "create_entry"
     opt = menu(admin, entry, "addresses")
-    assert submit(admin, opt, {"local_url": "http://192.0.2.1:8123",
-                              "external_url": "https://example.invalid"}, OPTIONS)["type"] == "create_entry"
+    assert submit(admin, opt, {"external_url": "https://example.invalid"}, OPTIONS)["type"] == "create_entry"
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
     auto = menu(admin, entry, "autonomous")
@@ -779,9 +737,9 @@ def main():
     test_native_extended_actions(admin, entry, choices[0]["label"])
     test_package_reinstall(admin, entry)
     test_known_restore_hold(admin, entry)
-    test_server_key_rotation(admin, entry)
-    expect("GET", "/api/rak_ha/v1/connect", 400, token=admin)
-    expect("GET", "/api/rak_ha/v1/connect", 400)
+    test_simplified_menu(admin, entry)
+    expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)
+    expect("GET", "/api/rak_ha/v1/connect", 404)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     diag = expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)
     assert diag["data"]["binding_available"] is False
