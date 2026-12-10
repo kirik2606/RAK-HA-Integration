@@ -3,9 +3,6 @@ import base64
 import hashlib
 import json
 import ssl
-import struct
-import subprocess
-from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import time
@@ -144,6 +141,27 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     assert request("POST", "/api/rak_ha/v2/session", body={})[0] == 403
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
+    from test_external_https import external_proxy
+    with external_proxy() as (external_url, external_cert):
+        external = LabClient(external_url, external_cert)
+        try:
+            assert login(external, client)["ok"]
+            assert external.call("capabilities")["ok"]
+            with channel(production_certificate, qr, PRODUCTION_URL) as local:
+                assert login(local, client)["ok"]
+                status, _ = external.post("capabilities", {"id": 100, "op": "capabilities"},
+                                          headers={"X-RAK-Session": local.token})
+                assert status == 403
+                status, _ = local.post("capabilities", {"id": 100, "op": "capabilities"},
+                                       headers={"X-RAK-Session": external.token})
+                assert status == 403
+                assert local.call("vehicle.state")["ok"]
+            assert external.call("vehicle.state")["ok"]
+            status, _ = external.post("capabilities", {"id": external.rid, "op": "capabilities"})
+            assert status == 400  # duplicate request id closes session
+        finally:
+            external.close()
+    print("PASS: actual trusted external HTTPS route, route-bound sessions and replay denial", flush=True)
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
         state = c.call("vehicle.state")["result"]["fields"]
