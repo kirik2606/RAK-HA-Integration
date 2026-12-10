@@ -16,6 +16,10 @@ BINARY_FIELDS = frozenset({
 })
 MAX_SCENARIOS = 10
 MAX_CONDITIONS = 10
+LEGACY_ACTIONS = frozenset({"start", "stop"})
+GUARD_ACTIONS = frozenset({"guard_on", "guard_off"})
+SCENARIO_ACTIONS = LEGACY_ACTIONS | GUARD_ACTIONS | {"notify"}
+NOTIFICATION_LIMITS = {"title": 120, "message": 1000}
 
 
 class InvalidScenario(ValueError):
@@ -99,12 +103,26 @@ def count_conditions(node, depth=0):
     return 1
 
 
+def validate_notification(params):
+    exact(params, NOTIFICATION_LIMITS)
+    for key, limit in NOTIFICATION_LIMITS.items():
+        value = params[key]
+        require(isinstance(value, str) and 0 < len(value.strip()) and len(value) <= limit)
+        # Native HA action data may be templated. Only literal text is accepted.
+        require(not any(mark in value for mark in ("{{", "{%", "{#")))
+        require(all(c.isprintable() or (key == "message" and c == "\n") for c in value))
+
+
 def validate_scenario(spec, existing_count):
     require(type(existing_count) is int and 0 <= existing_count < MAX_SCENARIOS)
-    exact(spec, {"name", "trigger", "conditions", "action"})
+    require(type(spec) is dict and isinstance(spec.get("action"), str)
+            and spec["action"] in SCENARIO_ACTIONS)
+    keys = {"name", "trigger", "conditions", "action"}
+    exact(spec, keys | {"action_params"} if spec["action"] == "notify" else keys)
+    if spec["action"] == "notify":
+        validate_notification(spec["action_params"])
     require(isinstance(spec["name"], str) and 1 <= len(spec["name"].strip()) <= 100
             and len(spec["name"]) <= 100 and not any(ord(c) < 32 for c in spec["name"]))
-    require(spec["action"] in ("start", "stop"))
     try:
         validate_trigger(spec["trigger"])
         if spec["conditions"] is not None:

@@ -76,8 +76,21 @@ def autonomous_ready(hass, entry_id):
     return bool(active_binding(hass, entry_id) and entry is not None
                 and entry.options.get(CONF_AUTONOMOUS_ALLOWED) is True
                 and ledger is not None and ledger.ready and ownership is not None and ownership.ready
-                and hass.services.has_service(DOMAIN, SERVICE)
-                and hass.services.has_service("button", "press"))
+                and hass.services.has_service(DOMAIN, SERVICE))
+
+
+def scenario_action_available(hass, binding, action):
+    from .source_commands import resolve_command
+    from .telemetry import TelemetryUnavailable
+    if action == "notify":
+        return hass.services.has_service("persistent_notification", "create")
+    try:
+        entity = resolve_command(hass, binding["entry_id"], action)
+        state = hass.states.get(entity) if entity else None
+        return bool(state is not None and state.state != "unavailable"
+                    and hass.services.has_service("button", "press"))
+    except (ValueError, TelemetryUnavailable):
+        return False
 
 
 def scenario_execution_ready(hass, binding, identifier, config, enabled):
@@ -93,9 +106,7 @@ def scenario_execution_ready(hass, binding, identifier, config, enabled):
         if loaded is None or loaded[1] != config:
             return False
         spec = logical_spec(config, identifier, lambda field: native_entity(hass, binding, field))
-        entity = resolve_command(hass, binding["entry_id"], spec["action"])
-        state = hass.states.get(entity) if entity else None
-        return state is not None and state.state != "unavailable"
+        return scenario_action_available(hass, binding, spec["action"])
     except (InvalidScenario, TelemetryUnavailable):
         return False
 
@@ -140,6 +151,7 @@ def management_adapter(hass, session, permission):
         return NativeScenarioAdapter(ownership, LoopbackNativeTransport(hass, grant, live),
                                      binding_for,
                                      lambda binding, field: native_entity(hass, binding, field),
-                                     lambda *args: scenario_execution_ready(hass, *args))
+                                     lambda *args: scenario_execution_ready(hass, *args),
+                                     lambda binding, action: scenario_action_available(hass, binding, action))
     except (SessionError, OwnershipError, SecurityStorageError):
         return None
