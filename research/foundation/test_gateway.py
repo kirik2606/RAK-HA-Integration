@@ -9,7 +9,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import time
-from test_native import expect
+from test_native import expect, request
 
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -76,7 +76,7 @@ class LabClient:
 
 
 @contextmanager
-def channel(certificate, qr, url=URL):
+def channel(certificate, qr, url=URL, *, headers=None):
     # The additional certificate comes from a lab-only admin command, not the
     # network unauthenticated route. Confirm the QR SPKI before sending secrets.
     from cryptography import x509
@@ -86,13 +86,12 @@ def channel(certificate, qr, url=URL):
                                            serialization.PublicFormat.SubjectPublicKeyInfo)
     assert b64(public) == qr["server_public_key"]
     with connect(url, proxy=None, compression=None, max_size=65536,
-                 open_timeout=10, close_timeout=1) as ws:
+                 additional_headers=headers, open_timeout=10, close_timeout=1) as ws:
         yield LabClient(ws, certificate)
 
 
 def test_admission():
     for url, headers, expected in (
-        (URL + "?test=1", {}, 403),
         (URL, {"Origin": "https://example.invalid"}, 403),
         (URL, {"Authorization": "Bearer synthetic"}, 403),
     ):
@@ -109,7 +108,7 @@ def test_admission():
                     raise AssertionError("Peer limit not enforced")
             except InvalidStatus as error:
                 assert error.response.status_code == 429
-    print("PASS: native HA view rejects browser/query/auth headers and limits peers", flush=True)
+    print("PASS: native HA view rejects browser upgrade/auth headers and limits peers", flush=True)
 
 
 def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
@@ -164,6 +163,14 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         proof = c.call("pair.prove", invitation_id=qr["invitation_id"], signature=signature)["result"]
         client = proof["client_id"]
         assert not login(c, client)["ok"]
+    # Plain GET is not a WebSocket test. Query/cookie cannot authenticate
+    # or alter the endpoint, but no longer cause false admission denials.
+    status, _ = request("GET", "/api/rak_ha/v1/connect?test=1")
+    assert status == 400
+    with channel(production_certificate, qr, PRODUCTION_URL + "?test=1",
+                 headers={"Cookie": "synthetic=ignored"}) as c:
+        assert c.call("server.info")["ok"]
+        assert not c.call("vehicle.state")["ok"]
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
