@@ -78,15 +78,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .guarded_action import SERVICE, register_guarded_action
     if not hass.services.has_service(DOMAIN, SERVICE):
         register_guarded_action(hass)
-    # HA owns the HTTP listener and its existing port. A registered view
-    # persists for the HA process and returns unavailable without live entries.
+    # Local TLS listener is independent of HA's HTTP server. The HA
+    # view is for the verified external HTTPS proxy route only.
     if GATEWAY_RUNTIME not in hass.data:
-        from .gateway import GatewayView
+        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+        from .gateway import RestGateway
         from .connection_log import DownloadConnectionLogView
-        gateway = GatewayView(hass)
+        gateway = RestGateway(hass)
         hass.http.register_view(gateway)
         hass.http.register_view(DownloadConnectionLogView)
         hass.data[GATEWAY_RUNTIME] = gateway
+        async def stop_gateway(_event):
+            await gateway.stop()
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_gateway)
+    gateway = hass.data[GATEWAY_RUNTIME]
+    await gateway.start(runtime)
     # HA setup, never a phone request, provisions the restricted server identity.
     if not gate.paused:
         from .native_management import ensure_management
@@ -108,6 +114,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if pairing is not None:
             await pairing.cancel_entry(entry.entry_id)
         if not entries:
+            gateway = hass.data.get(GATEWAY_RUNTIME)
+            if gateway is not None:
+                await gateway.stop()
             from .guarded_action import SERVICE
             hass.services.async_remove(DOMAIN, SERVICE)
             hass.data.pop(DOMAIN, None)

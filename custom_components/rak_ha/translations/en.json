@@ -3,10 +3,9 @@
     "step": {
       "user": {
         "title": "Select a vehicle",
-        "description": "Select the vehicle and Home Assistant addresses. Control permissions are available after phone approval.",
+        "description": "Choose a vehicle and optionally its external HTTPS address. The integration detects the local HTTPS address automatically.",
         "data": {
           "vehicle": "Vehicle",
-          "local_url": "Local Home Assistant address",
           "external_url": "External HTTPS address (optional)"
         }
       }
@@ -30,16 +29,14 @@
           "pair": "Pair a phone",
           "phones": "Manage phones",
           "autonomous": "Autonomous scenarios (master switch)",
-          "recovery": "Backup recovery",
-          "rotate_key": "Rotate server key",
+          "recovery": "Resolve recovery hold",
           "download_logs": "Download logs"
         }
       },
       "addresses": {
         "title": "Connection addresses",
-        "description": "Addresses are stored independently. The phone must verify server identity before connecting.",
+        "description": "Local HTTPS: {local_url}. The port is selected automatically. Change the optional external HTTPS address below.",
         "data": {
-          "local_url": "Local Home Assistant address",
           "external_url": "External HTTPS address (optional)"
         }
       },
@@ -81,13 +78,6 @@
           "hold": "Enable hold (off to resume)",
           "confirm": "Confirm action; when resuming, records have been reviewed"
         }
-      },
-      "rotate_key": {
-        "title": "Rotate server key",
-        "description": "Requires recovery hold. Revokes all phones. Preserves scenarios, journal, limits and internal integration authorization. After review, release the hold and pair phones again.",
-        "data": {
-          "confirm": "Confirm global phone revocation and key rotation"
-        }
       }
     },
     "error": {
@@ -107,7 +97,6 @@
       "recovery_paused": "Recovery hold enabled.",
       "recovery_resumed": "Stores verified and recovery hold released.",
       "recovery_unavailable": "Recovery unavailable; an active hold stays closed on failure.",
-      "key_rotated": "Key rotated. Recovery hold remains active.",
       "download_logs": "[Download connection log JSON]({download_url}). Link expires in 2 minutes. The log contains up to 2000 events since HA startup, without addresses, keys or vehicle data.",
       "download_logs_unavailable": "Could not create download link. Reopen settings in an HA administrator session."
     }

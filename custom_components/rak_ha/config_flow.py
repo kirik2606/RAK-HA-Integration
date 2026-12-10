@@ -11,7 +11,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.http import current_request
 
 from . import (PAIRING_RUNTIME, SECURITY_RUNTIME, EXECUTION_RUNTIME,
-               SCENARIO_RUNTIME, RECOVERY_RUNTIME, active_binding)
+               SCENARIO_RUNTIME, RECOVERY_RUNTIME, GATEWAY_RUNTIME, active_binding)
 from .recovery import RecoveryError
 from .pairing import PairingError
 from .native_management import ensure_management
@@ -37,8 +37,6 @@ def selected_permissions(values):
 def address_fields(defaults=None):
     defaults = defaults or {}
     return {
-        probatio.Required(CONF_LOCAL_URL, default=defaults.get(CONF_LOCAL_URL, "")):
-            selector.TextSelector(),
         probatio.Optional(CONF_EXTERNAL_URL, default=defaults.get(CONF_EXTERNAL_URL, "")):
             selector.TextSelector(),
     }
@@ -46,8 +44,6 @@ def address_fields(defaults=None):
 
 def address_errors(values):
     errors = {}
-    if not valid_address(values.get(CONF_LOCAL_URL, "")):
-        errors[CONF_LOCAL_URL] = "invalid_local_url"
     external = values.get(CONF_EXTERNAL_URL, "")
     if external and not valid_address(external, external=True):
         errors[CONF_EXTERNAL_URL] = "invalid_external_url"
@@ -75,7 +71,7 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     title="RAK HA",
                     data=binding.as_data(),
                     options={
-                        CONF_LOCAL_URL: user_input[CONF_LOCAL_URL],
+                        CONF_LOCAL_URL: "",
                         CONF_EXTERNAL_URL: user_input.get(CONF_EXTERNAL_URL, ""),
                         CONF_AUTONOMOUS_ALLOWED: True,
                     },
@@ -131,7 +127,17 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
-        return self.async_show_menu(step_id="init", menu_options=["addresses", "pair", "phones", "autonomous", "recovery", "rotate_key", "download_logs"])
+        options = ["addresses", "pair", "phones", "autonomous", "download_logs"]
+        gate = self.hass.data.get(RECOVERY_RUNTIME)
+        # Keep the recovery escape hatch visible only if a real hold exists.
+        if gate is not None and gate.paused:
+            options.append("recovery")
+        return self.async_show_menu(step_id="init", menu_options=options)
+
+    def _local_origin(self):
+        gateway = self.hass.data.get(GATEWAY_RUNTIME)
+        return (gateway.listener.origin(self.config_entry.options.get(CONF_LOCAL_URL, ""))
+                if gateway is not None else "")
 
     async def async_step_download_logs(self, user_input=None):
         admin = self._admin()
@@ -185,30 +191,6 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                 probatio.Required("confirm", default=False): selector.BooleanSelector(),
             }))
 
-    async def async_step_rotate_key(self, user_input=None):
-        if self._admin() is None:
-            return self.async_abort(reason="admin_required")
-        if not self._trusted_admin():
-            return self.async_abort(reason="secure_admin_required")
-        gate = self.hass.data.get(RECOVERY_RUNTIME)
-        if gate is None or not gate.paused:
-            return self.async_abort(reason="recovery_unavailable")
-        errors = {}
-        if user_input is not None:
-            if user_input.get("confirm") is not True:
-                errors["confirm"] = "confirmation_required"
-            else:
-                try:
-                    await gate.async_rotate_key(self._runtime(), self._pairing())
-                    return self.async_abort(reason="key_rotated")
-                except RecoveryError:
-                    return self.async_abort(reason="recovery_unavailable")
-        return self.async_show_form(
-            step_id="rotate_key", errors=errors,
-            data_schema=probatio.Schema({
-                probatio.Required("confirm", default=False): selector.BooleanSelector(),
-            }))
-
     async def async_step_autonomous(self, user_input=None):
         if self._admin() is None:
             return self.async_abort(reason="admin_required")
@@ -250,12 +232,13 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                     title="",
                     data={
                         **self.config_entry.options,
-                        CONF_LOCAL_URL: user_input[CONF_LOCAL_URL],
+                        CONF_LOCAL_URL: self.config_entry.options.get(CONF_LOCAL_URL, ""),
                         CONF_EXTERNAL_URL: user_input.get(CONF_EXTERNAL_URL, ""),
                     },
                 )
         return self.async_show_form(
             step_id="addresses",
+            description_placeholders={"local_url": self._local_origin() or "—"},
             data_schema=probatio.Schema(
                 address_fields(user_input if user_input is not None else self.config_entry.options)
             ),
@@ -274,7 +257,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
             await ensure_management(self.hass, self.config_entry.entry_id)
             self._invitation = await self._pairing().issue(
                 self.config_entry.entry_id,
-                self.config_entry.options.get(CONF_LOCAL_URL, ""),
+                self._local_origin(),
                 self.config_entry.options.get(CONF_EXTERNAL_URL, ""),
                 PERMISSIONS,
             )

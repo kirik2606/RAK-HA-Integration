@@ -85,7 +85,8 @@ class Pairing:
         async with self.lock:
             self._prune()
             if (not self.store.ready or not self.binding_valid(entry_id)
-                    or not valid_address(local_url)
+                    or not (local_url or external_url)
+                    or (local_url and not valid_address(local_url, external=True))
                     or (external_url and not valid_address(external_url, external=True))
                     or not set(permissions) <= PERMISSIONS
                     or len(self.pending) >= MAX_PENDING):
@@ -101,7 +102,7 @@ class Pairing:
                 entry_id, frozenset(permissions), sha256(secret.encode()).digest(),
                 self.clock() + TTL, server_id)
             return {
-                "pairing_version": 1, "server_id": server_id,
+                "pairing_version": 2, "server_id": server_id,
                 "server_public_key": b64(public_der),
                 "local_url": local_url, "external_url": external_url,
                 "invitation_id": key, "invitation": secret,

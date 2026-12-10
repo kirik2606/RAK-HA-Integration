@@ -221,15 +221,15 @@ class SecurityStore:
         await self._save(data)
         self._data = deepcopy(data)
 
-    async def async_tls_context(self):
+    async def async_tls_context(self, addresses=()):
         """Create a TLS context for the persisted key; never export the key."""
-        from .transport import server_context
+        from .tls_identity import server_context
 
         async with self.lock:
             if self._data is None:
                 raise SecurityStorageError("Security state unavailable")
             return await self.hass.async_add_executor_job(
-                server_context, self._data["private_key"])
+                server_context, self._data["private_key"], tuple(addresses))
 
     def client_identity(self, client_id):
         """Return the public key and immutable binding of a non-revoked client."""
