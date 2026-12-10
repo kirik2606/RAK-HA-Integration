@@ -155,6 +155,32 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.peers, ["127.0.0.2", "127.0.0.2", "203.0.113.10"])
         self.assertEqual(len(self.received), 3)
 
+    async def test_mobile_direct_peer_in_broad_trusted_subnet(self):
+        # Actual socket, native forwarded middleware, independent inner TLS.
+        trusted = [ip_network("127.0.0.0/24"), ip_network("127.0.0.1/32")]
+        async def handler(request):
+            peer = network_peer(request, trusted, mobile=True)
+            if peer is None:
+                return web.Response(status=403)
+            ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
+            await ws.prepare(request)
+            try:
+                tunnel = Tunnel(ws, self.inner_server)
+                await tunnel.handshake()
+                await tunnel.send(await tunnel.receive())
+            finally:
+                await ws.close()
+            return ws
+        app = web.Application()
+        async_setup_forwarded(app, True, trusted)
+        app.router.add_get("/connect", handler)
+        url, _runner = await self.start(app)
+        await self.echo(url)
+        for headers in ({}, {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "http"}):
+            with self.assertRaises(WSServerHandshakeError) as err:
+                await self.upstream.ws_connect(url, headers=headers)
+            self.assertEqual(err.exception.status, 403)
+
     async def test_native_config_tls_pin_and_no_fallback(self):
         from types import SimpleNamespace
         from uuid import uuid4
@@ -211,7 +237,11 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(network_peer(req, []), "192.168.1.7")
         self.assertTrue(trusted_admin_context(req, []))
         self.assertFalse(trusted_admin_context(req, [], cloud=True))
-        self.assertFalse(trusted_admin_context(req, [ip_network("192.168.1.0/24")]))
+        broad = [ip_network("192.168.1.0/24")]
+        self.assertFalse(trusted_admin_context(req, broad))
+        self.assertEqual(network_peer(req, broad, mobile=True), "192.168.1.7")
+        self.assertIsNone(network_peer(req, broad + [ip_network("192.168.1.7/32")], mobile=True))
+        self.assertIsNone(network_peer(req, broad, mobile=True, cloud=True))
         # Public peers and forwarded plaintext remain forbidden.
         req.remote = "203.0.113.10"
         req.transport.get_extra_info.side_effect = lambda name: (

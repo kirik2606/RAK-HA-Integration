@@ -28,7 +28,7 @@ def local_peer(value):
     return str(addr) if addr is not None and any(addr in net for net in LOCAL_NETWORKS) else None
 
 
-def network_peer(request, trusted_proxies, *, cloud=False):
+def network_peer(request, trusted_proxies, *, cloud=False, mobile=False):
     """Return canonical peer identity or None; no raw forward-header parsing."""
     if cloud or request.transport is None:
         return None
@@ -54,9 +54,17 @@ def network_peer(request, trusted_proxies, *, cloud=False):
                 or request.scheme != "https"):
             return None
         return str(client)
-    # A configured proxy without its forwarding metadata is ambiguous.
-    if trusted or connected != client:
+    # For the independently encrypted mobile endpoint, a broad trusted
+    # subnet alone must not classify every directly connected LAN phone as
+    # a proxy. Keep exact proxy addresses and forwarded requests strict.
+    # This exception never applies to administrative/browser authorization.
+    if connected != client:
         return None
+    if trusted:
+        explicit_proxy = any(connected in net and net.prefixlen == net.max_prefixlen
+                             for net in trusted_proxies)
+        if not mobile or explicit_proxy or local_peer(str(client)) is None:
+            return None
     if request.scheme == "https" and request.transport.get_extra_info("ssl_object") is not None:
         return str(client)
     if request.scheme == "http" and request.transport.get_extra_info("ssl_object") is None:

@@ -21,7 +21,7 @@ from .telemetry import Telemetry
 from .history import History
 from .journal import Journal
 from .source_commands import CommandInspection
-from .network_policy import network_peer, local_peer
+from .network_policy import network_peer
 
 MAX_CONNECTIONS = 8
 MAX_PER_PEER = 2
@@ -97,18 +97,19 @@ class GatewayView(HomeAssistantView):
             return current[3], current[4]
 
     async def get(self, request):
-        if (request.query_string or request.can_read_body
-                or any(name in request.headers for name in (
-                    "Origin", "Cookie", "Authorization", "Forwarded",
-                ))):
-            return web.Response(status=403)
         peer = network_peer(request, self.hass.http.trusted_proxies,
-                            cloud=remote.is_cloud_request.get())
+                            cloud=remote.is_cloud_request.get(), mobile=True)
         if peer is None:
-            return web.Response(status=403)
+            return web.Response(status=403, text="RAK HA: network policy denied")
         ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
         if not ws.can_prepare(request).ok:
-            return web.Response(status=400)
+            return web.Response(status=400, text="RAK HA: WebSocket upgrade required")
+        # Ignore URL query and cookies completely. Neither is used for
+        # authentication. Browser-origin upgrades, HA bearer credentials,
+        # request bodies and forwarded metadata are still rejected.
+        if request.can_read_body or any(name in request.headers for name in (
+                "Origin", "Authorization", "Forwarded")):
+            return web.Response(status=403, text="RAK HA: unsupported WebSocket request")
         store = self.hass.data.get(SECURITY_RUNTIME)
         pairing = self.hass.data.get(PAIRING_RUNTIME)
         if store is None or pairing is None or not self.live(store, pairing):
