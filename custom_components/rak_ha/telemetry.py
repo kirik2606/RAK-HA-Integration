@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from homeassistant.helpers import entity_registry as er
 
 from . import active_binding
-from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID, SOURCE_DOMAIN
+from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID
+from .vehicles import source_domain
 
 
 class TelemetryUnavailable(Exception):
@@ -81,14 +82,17 @@ DISPLAY_UNIT_FALLBACK = {
 
 
 def resolve_entity(hass, binding, field):
+    domain = source_domain(binding)
+    if domain is None:
+        return None
     registry = er.async_get(hass)
-    unique_id = f"{SOURCE_DOMAIN}_{binding[CONF_SOURCE_ID]}_{field.suffix}"
-    entity_id = registry.async_get_entity_id(field.domain, SOURCE_DOMAIN, unique_id)
+    unique_id = f"{domain}_{binding[CONF_SOURCE_ID]}_{field.suffix}"
+    entity_id = registry.async_get_entity_id(field.domain, domain, unique_id)
     if entity_id is None:
         return None
     item = registry.async_get(entity_id)
     if (item is None or item.disabled_by is not None
-            or item.platform != SOURCE_DOMAIN or item.unique_id != unique_id
+            or item.platform != domain or item.unique_id != unique_id
             or item.device_id != binding[CONF_DEVICE_ID]
             or item.config_entry_id != binding[CONF_SOURCE_ENTRY]
             or item.domain != field.domain):

@@ -105,6 +105,10 @@ jobs:
         run: |
           docker cp research/foundation/test_native_adapter.py rak-ha-foundation-lab:/config/test_native_adapter.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_native_adapter.py
+      - name: Test explicit vehicle source registry binding
+        run: |
+          docker cp research/foundation/test_source_domains.py rak-ha-foundation-lab:/config/test_source_domains.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_source_domains.py
       - name: Test native integration setup
         run: python research/foundation/test_foundation.py
       - name: Remove isolated container
