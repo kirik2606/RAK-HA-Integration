@@ -8,8 +8,12 @@ async def async_get_config_entry_diagnostics(hass, config_entry):
     runtime = hass.data.get(SECURITY_RUNTIME)
     ready = bool(bound and runtime is not None and runtime.ready
                  and hass.data.get(GATEWAY_RUNTIME) is not None)
+    gateway = hass.data.get(GATEWAY_RUNTIME)
     return {
-        "stage": "api_v1",
+        "stage": "api_v2",
+        "local_https_port": gateway.listener.port if gateway else None,
+        "local_https_available": bool(gateway and gateway.listener.origin()),
+        "local_https_failure": gateway.listener.failure if gateway else "not_started",
         "binding_available": bound,
         "pairing_available": bool(ready and hass.data.get(PAIRING_RUNTIME) is not None),
         "api_available": ready,

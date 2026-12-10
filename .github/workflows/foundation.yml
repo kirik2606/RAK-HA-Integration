@@ -43,7 +43,7 @@ jobs:
         run: |
           set -eu
           config_dir="$(mktemp -d)"
-          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 127.0.0.2\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
           printf '[]\n' > "$config_dir/automations.yaml"
           mkdir -p "$config_dir/custom_components"
           python -m zipfile -e "$RAK_TEST_PACKAGE" "$config_dir"
@@ -57,11 +57,15 @@ jobs:
         run: |
           docker cp research/foundation/test_pairing.py rak-ha-foundation-lab:/config/test_pairing.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_pairing.py
-      - name: Test bounded TLS and QR selector
+      - name: Test standalone HTTPS listener, port conflict and certificate renewal
+        run: |
+          docker cp research/foundation/test_https_listener.py rak-ha-foundation-lab:/config/test_https_listener.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_https_listener.py
+      - name: Test native QR selector
         run: |
           docker cp research/foundation/test_transport.py rak-ha-foundation-lab:/config/test_transport.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_transport.py
-      - name: Test independent HTTPS and inner TLS with HA proxy middleware
+      - name: Test HTTPS and HA proxy middleware
         run: |
           docker cp research/foundation/test_network_policy.py rak-ha-foundation-lab:/config/test_network_policy.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_network_policy.py
@@ -73,7 +77,7 @@ jobs:
         run: |
           docker cp research/foundation/test_sessions.py rak-ha-foundation-lab:/config/test_sessions.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_sessions.py
-      - name: Test encrypted protocol
+      - name: Test strict HTTPS operation dispatcher
         run: |
           docker cp research/foundation/test_protocol.py rak-ha-foundation-lab:/config/test_protocol.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_protocol.py

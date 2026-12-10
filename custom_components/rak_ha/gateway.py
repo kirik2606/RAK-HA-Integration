@@ -1,83 +1,114 @@
-"""Limited authenticated gateway on the existing HA HTTP listener.
-
-Manual commands and explicitly delegated native scenario management are scoped.
-No HA authentication credentials cross this view. Not a released API.
-"""
+"""HTTPS JSON operation API; no RAK HA WebSocket or nested TLS."""
 import asyncio
 from collections import Counter, deque
-import ssl
+from dataclasses import dataclass, field
+import json
+import re
+import secrets
 from time import monotonic
 
 from aiohttp import web
 from hass_nabucasa import remote
 from homeassistant.helpers.http import HomeAssistantView
+from homeassistant.helpers.event import async_track_time_interval
+from datetime import timedelta
 
 from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding, binding_generation
 from .const import DOMAIN
-from .protocol import ProtocolError, serve_encrypted
-from .security_store import SecurityStorageError
-from .transport import TransportError, Tunnel, WS_MAX_MSG_SIZE
+from .protocol import Protocol, ProtocolError, decode_request, MAX_REQUEST_BYTES, MAX_REQUESTS
 from .telemetry import Telemetry
 from .history import History
 from .journal import Journal
 from .source_commands import CommandInspection
-from .network_policy import network_peer
+from .network_policy import network_peer, local_peer
 from .connection_log import ConnectionLog
+from .https_listener import LocalHttps
 
-MAX_CONNECTIONS = 8
-MAX_PER_PEER = 2
-MAX_STARTS = 30
+PATH = "/api/rak_ha/v2/{operation}"
+SESSION_HEADER = "X-RAK-Session"
+MAX_SESSIONS = 64
+MAX_PER_PEER = 8
+MAX_STARTS = 60
+MAX_PEER_STARTS = 24
 START_WINDOW = 60
-CERT_REFRESH = 24 * 60 * 60
+SESSION_TTL = 900
+PENDING_TTL = 60
+REQUEST_TIMEOUT = 30
 
 
-class Admission:
-    """Bound active peers and connection starts on the HA event loop."""
-
-    def __init__(self, clock=monotonic):
-        self.clock = clock
-        self.active = Counter()
-        self.starts = deque()
-
-    def acquire(self, peer):
-        now = self.clock()
-        while self.starts and self.starts[0] <= now - START_WINDOW:
-            self.starts.popleft()
-        if (len(self.starts) >= MAX_STARTS
-                or sum(self.active.values()) >= MAX_CONNECTIONS
-                or self.active[peer] >= MAX_PER_PEER):
-            return False
-        self.starts.append(now)
-        self.active[peer] += 1
-        return True
-
-    def release(self, peer):
-        if self.active[peer] > 1:
-            self.active[peer] -= 1
-        else:
-            self.active.pop(peer, None)
+@dataclass(slots=True)
+class ApiSession:
+    protocol: Protocol
+    peer: str
+    route: str
+    store: object
+    identity: tuple
+    deadline: float
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    count: int = 0
 
 
-class GatewayView(HomeAssistantView):
-    """Scoped inner TLS endpoint; no general HA proxy."""
-
-    url = "/api/rak_ha/v1/connect"
-    name = "api:rak_ha:connect"
+class RestGateway(HomeAssistantView):
+    url = PATH
+    name = "api:rak_ha:v2"
     requires_auth = False
     cors_allowed = False
 
-    def __init__(self, hass):
+    def __init__(self, hass, *, port_key=None):
         self.hass = hass
-        self.admission = Admission()
         self.connection_log = ConnectionLog()
-        self._cert_lock = asyncio.Lock()
-        self._certificate = None
+        self.listener = LocalHttps(hass, self.local_post, **({'port_key': port_key} if port_key else {}))
+        self.sessions = {}
+        self.starts = deque()
+        self._sweep_cancel = None
+        self.running = False
+        self._next_refresh = 0
 
-    def live(self, store, pairing):
-        return bool(self.hass.data.get(SECURITY_RUNTIME) is store
-                    and self.hass.data.get(PAIRING_RUNTIME) is pairing
+    async def start(self, store):
+        self.running = True
+        await self.listener.start(store)
+        if self._sweep_cancel is None:
+            self._sweep_cancel = async_track_time_interval(
+                self.hass, self._sweep, timedelta(seconds=30))
+
+    async def _sweep(self, _now):
+        self.prune()
+        store = self.hass.data.get(SECURITY_RUNTIME)
+        if store is not None and monotonic() >= self._next_refresh:
+            self._next_refresh = monotonic() + 1800
+            await self.listener.refresh(store)
+
+    async def stop(self):
+        self.running = False
+        if self._sweep_cancel is not None:
+            self._sweep_cancel()
+            self._sweep_cancel = None
+        await self.listener.stop()
+        for token, session in list(self.sessions.items()):
+            # Never close a dispatcher underneath an in-flight mutation.
+            if not session.lock.locked():
+                self.drop(token)
+
+    def live(self, session):
+        store = self.hass.data.get(SECURITY_RUNTIME)
+        return bool(self.running and store is session.store and store.ready
                     and self.hass.data.get(DOMAIN)
-                    and store.ready)
+                    and store.identity() == session.identity
+                    and monotonic() < session.deadline
+                    and not session.protocol.closed)
+
+    def drop(self, token):
+        session = self.sessions.pop(token, None)
+        if session is not None:
+            session.protocol.close()
+
+    def prune(self):
+        for token, session in list(self.sessions.items()):
+            if not session.lock.locked() and not self.live(session):
+                self.drop(token)
+        now = monotonic()
+        while self.starts and self.starts[0][0] <= now - START_WINDOW:
+            self.starts.popleft()
 
     def scenario_adapter(self, session, permission):
         from .native_management import management_adapter
@@ -87,96 +118,126 @@ class GatewayView(HomeAssistantView):
         from .native_management import session_autonomous_ready
         return session_autonomous_ready(self.hass, session)
 
-    async def tls_context(self, store):
-        async with self._cert_lock:
-            identity = store.identity()
-            current = self._certificate
-            if (current is None or current[0] is not store
-                    or current[1] != identity or monotonic() >= current[2]):
-                context, pem = await store.async_tls_context()
-                current = (store, identity, monotonic() + CERT_REFRESH, context, pem)
-                self._certificate = current
-            return current[3], current[4]
-
-    async def get(self, request):
-        cloud = remote.is_cloud_request.get()
-        record = self.connection_log.begin(request, cloud)
-        peer = network_peer(request, self.hass.http.trusted_proxies,
-                            cloud=cloud, mobile=True)
-        if peer is None:
-            record("network_policy", "denied_403")
-            return web.Response(status=403, text="RAK HA: network policy denied")
-        record("network_policy", "accepted")
-        ws = web.WebSocketResponse(max_msg_size=WS_MAX_MSG_SIZE, compress=False)
-        if not ws.can_prepare(request).ok:
-            record("websocket_upgrade", "required_400")
-            return web.Response(status=400, text="RAK HA: WebSocket upgrade required")
-        # Ignore URL query and cookies completely. Neither is used for
-        # authentication. Browser-origin upgrades, HA bearer credentials,
-        # request bodies and forwarded metadata are still rejected.
-        if request.can_read_body or any(name in request.headers for name in (
-                "Origin", "Authorization", "Forwarded")):
-            record("websocket_upgrade", "unsupported_headers_or_body_403")
-            return web.Response(status=403, text="RAK HA: unsupported WebSocket request")
+    def new_session(self, peer, route):
+        self.prune()
         store = self.hass.data.get(SECURITY_RUNTIME)
         pairing = self.hass.data.get(PAIRING_RUNTIME)
-        if store is None or pairing is None or not self.live(store, pairing):
-            record("runtime", "unavailable_503")
-            return web.Response(status=503)
-        if not self.admission.acquire(peer):
-            record("admission", "limited_429")
-            return web.Response(status=429)
-        record("admission", "accepted")
+        if not self.running or store is None or not store.ready or pairing is None or not self.hass.data.get(DOMAIN):
+            return 503, None
+        active = Counter(s.peer for s in self.sessions.values())
+        if (len(self.sessions) >= MAX_SESSIONS or active[peer] >= MAX_PER_PEER
+                or len(self.starts) >= MAX_STARTS
+                or sum(p == peer for _, p in self.starts) >= MAX_PEER_STARTS):
+            return 429, None
+        self.starts.append((monotonic(), peer))
+        token = secrets.token_urlsafe(32)
+        protocol = Protocol(pairing, store, lambda entry: active_binding(self.hass, entry),
+                            Telemetry(self.hass), History(self.hass), Journal(self.hass),
+                            self.scenario_adapter, CommandInspection(self.hass),
+                            lambda entry: binding_generation(self.hass, entry),
+                            self.autonomous_available)
+        self.sessions[token] = ApiSession(protocol, peer, route, store, store.identity(),
+                                          monotonic() + PENDING_TTL)
+        return 201, {"api_version": 2, "session": token, "expires_in": PENDING_TTL}
+
+    @staticmethod
+    def response(status, data=None):
+        return web.json_response(data if data is not None else {"error": {
+            400: "invalid_request", 403: "forbidden", 404: "not_found",
+            409: "busy", 413: "too_large", 429: "limited", 503: "unavailable"
+        }.get(status, "unavailable")}, status=status,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    async def local_post(self, request):
+        return await self.handle(request, request.match_info["operation"], local=True)
+
+    async def post(self, request, operation):
+        return await self.handle(request, operation, local=False)
+
+    async def handle(self, request, operation, *, local):
+        cloud = False if local else remote.is_cloud_request.get()
+        record = self.connection_log.begin(request, cloud)
+        if local:
+            # This socket is always TLS. Never accept forwarding claims on it.
+            peer = (local_peer(request.remote) if request.secure and request.transport is not None
+                    and request.transport.get_extra_info("ssl_object") is not None
+                    and not any(k in request.headers for k in ("Forwarded", "X-Forwarded-For",
+                    "X-Forwarded-Proto", "X-Forwarded-Host")) else None)
+        else:
+            peer = (network_peer(request, self.hass.http.trusted_proxies, cloud=cloud)
+                    if request.scheme == "https" else None)
+        if peer is None:
+            record("network_policy", "denied_403")
+            return self.response(403)
+        record("network_policy", "accepted")
+        if (request.query_string or any(k in request.headers for k in
+                ("Origin", "Cookie", "Authorization", "Content-Encoding", "Transfer-Encoding"))
+                or request.content_type != "application/json"):
+            record("http_request", "invalid_400")
+            return self.response(400)
+        size = request.content_length
+        if size is None or size <= 0 or size > MAX_REQUEST_BYTES:
+            return self.response(413 if size is not None and size > MAX_REQUEST_BYTES else 400)
         try:
+            async with asyncio.timeout(10):
+                raw = await request.read()
+        except (TimeoutError, ConnectionError, web.HTTPRequestEntityTooLarge):
+            return self.response(400)
+        if len(raw) != size:
+            return self.response(400)
+        route = "local" if local else "external"
+        if operation == "session":
+            if raw.strip() != b"{}" or SESSION_HEADER in request.headers:
+                return self.response(400)
+            status, data = self.new_session(peer, route)
+            record("session", "created_201" if status == 201 else "denied")
+            return self.response(status, data)
+        try:
+            parsed = decode_request(raw)
+            if parsed["op"] != operation:
+                raise ProtocolError
+        except ProtocolError:
+            record("http_request", "invalid_400")
+            return self.response(400)
+        self.prune()
+        token = request.headers.get(SESSION_HEADER, "")
+        if len(request.headers.getall(SESSION_HEADER, [])) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return self.response(403)
+        session = self.sessions.get(token)
+        if session is None or session.peer != peer or session.route != route or not self.live(session):
+            record("session", "denied_403")
+            return self.response(403)
+        if session.lock.locked():
+            return self.response(409)
+        async with session.lock:
             try:
-                identity = store.identity()
-                context, _pem = await self.tls_context(store)
-            except SecurityStorageError:
-                record("certificate", "unavailable_503")
-                return web.Response(status=503)
-            record("certificate", "ready")
-
-            def live_connection():
-                # A rotated key must invalidate even an idle, unpaired
-                # connection established under the previous certificate.
-                return self.live(store, pairing) and store.identity() == identity
-
-            if not live_connection():
-                record("runtime", "changed_503")
-                return web.Response(status=503)
-            try:
-                await ws.prepare(request)
-            except Exception:
-                record("websocket_upgrade", "failed")
+                if not self.live(session) or session.count >= MAX_REQUESTS:
+                    return self.response(403)
+                session.count += 1
+                stage = (operation if operation in ("server.info", "auth.challenge", "auth.prove",
+                    "pair.begin", "pair.prove", "capabilities", "session.close") else "authenticated_api")
+                record(stage, "received")
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    result = await session.protocol.dispatch(raw)
+                record(stage, "ok" if result["ok"] else result["error"])
+                if operation == "auth.prove" and result["ok"]:
+                    session.deadline = monotonic() + SESSION_TTL
+                elif operation == "auth.challenge":
+                    # Reauthentication resets the previous authenticated grant.
+                    session.deadline = monotonic() + PENDING_TTL
+                return self.response(200, result)
+            except ProtocolError:
+                session.protocol.close()
+                record("http_request", "protocol_error")
+                return self.response(400)
+            except asyncio.CancelledError:
+                session.protocol.close()
                 raise
-            record("websocket_upgrade", "accepted_101")
-            try:
-                async with asyncio.timeout(300):
-                    await serve_encrypted(
-                        Tunnel(ws, context), pairing, store,
-                        lambda entry: live_connection() and active_binding(self.hass, entry),
-                        live=live_connection,
-                        telemetry=Telemetry(self.hass),
-                        history=History(self.hass),
-                        journal=Journal(self.hass),
-                        scenarios=self.scenario_adapter,
-                        command_inspection=CommandInspection(self.hass),
-                        generation=lambda entry: binding_generation(self.hass, entry),
-                        autonomous_available=self.autonomous_available,
-                        diagnostic=record,
-                    )
-            except (ProtocolError, TransportError, ssl.SSLError, TimeoutError,
-                    ConnectionError) as error:
-                # Fixed classifications, not exception messages.
-                reason = ("tls_error" if isinstance(error, ssl.SSLError)
-                          else "timeout" if isinstance(error, TimeoutError)
-                          else "protocol_error" if isinstance(error, ProtocolError)
-                          else "transport_error" if isinstance(error, TransportError)
-                          else "connection_error")
-                record("connection", reason)
+            except (TimeoutError, ConnectionError):
+                session.protocol.close()
+                record("http_request", "interrupted")
+                # A mutation may already have run. The client must not retry.
+                return self.response(503)
             finally:
-                await ws.close()
-                record("connection", "closed")
-            return ws
-        finally:
-            self.admission.release(peer)
+                if not self.live(session) or session.count >= MAX_REQUESTS:
+                    self.drop(token)

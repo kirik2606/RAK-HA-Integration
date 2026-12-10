@@ -3,119 +3,96 @@ import base64
 import hashlib
 import json
 import ssl
-import struct
-import subprocess
-from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import time
 from test_native import expect, request
 
-from websockets.sync.client import connect
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+import urllib.request
+import urllib.error
 
-URL = "ws://127.0.0.1:8123/api/rak_ha_lab/v1/connect"
-PRODUCTION_URL = "ws://127.0.0.1:8123/api/rak_ha/v1/connect"
-
+URL = None
+PRODUCTION_URL = None
 
 def b64(data):
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
-
 class LabClient:
-    def __init__(self, ws, certificate):
-        self.ws = ws
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-        ctx.load_verify_locations(cadata=certificate)
-        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
-        self.tls = ctx.wrap_bio(self.incoming, self.outgoing, server_hostname="rak-ha.internal")
+    def __init__(self, url, certificate):
+        self.url = url
+        self.ctx = ssl.create_default_context(cadata=certificate)
+        self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=self.ctx))
         self.rid = 0
-        self.perform(self.tls.do_handshake)
+        self.token = None
+        status, data = self.post("session", {})
+        assert status == 201 and data["api_version"] == 2, status
+        self.token = data["session"]
 
-    def flush(self):
-        while self.outgoing.pending:
-            self.ws.send(self.outgoing.read(12000))
-
-    def perform(self, fn):
-        while True:
-            try:
-                result = fn()
-            except ssl.SSLWantReadError:
-                self.flush()
-                frame = self.ws.recv(timeout=10)
-                assert isinstance(frame, bytes)
-                self.incoming.write(frame)
-            except ssl.SSLWantWriteError:
-                self.flush()
-            else:
-                self.flush()
-                return result
-
-    def exact(self, count):
-        data = bytearray()
-        while len(data) < count:
-            piece = self.perform(lambda: self.tls.read(count - len(data)))
-            if not piece:
-                raise EOFError("TLS closed")
-            data.extend(piece)
-        return bytes(data)
+    def post(self, op, body, *, headers=None, suffix=""):
+        h = {"Content-Type": "application/json"}
+        if self.token:
+            h["X-RAK-Session"] = self.token
+        h.update(headers or {})
+        req = urllib.request.Request(self.url + "/" + op + suffix,
+                                     data=json.dumps(body).encode(), headers=h, method="POST")
+        try:
+            with self.opener.open(req, timeout=35) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
 
     def call(self, op, **args):
         self.rid += 1
-        data = json.dumps({"id": self.rid, "op": op, **args}).encode("utf-8")
-        payload = struct.pack("!I", len(data)) + data
-        offset = 0
-        while offset < len(payload):
-            offset += self.perform(lambda: self.tls.write(payload[offset:]))
-        count = struct.unpack("!I", self.exact(4))[0]
-        assert 0 < count <= 65536
-        response = json.loads(self.exact(count))
-        assert response["id"] == self.rid
+        status, response = self.post(op, {"id": self.rid, "op": op, **args})
+        assert status == 200 and response["id"] == self.rid, (op, status)
+        if op == "session.close":
+            self.token = None
         return response
 
+    def close(self):
+        if self.token:
+            try:
+                self.call("session.close")
+            except (OSError, AssertionError, ValueError):
+                pass
+            self.token = None
 
 @contextmanager
-def channel(certificate, qr, url=URL, *, headers=None):
-    # The additional certificate comes from a lab-only admin command, not the
-    # network unauthenticated route. Confirm the QR SPKI before sending secrets.
+def channel(certificate, qr, url=None):
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
     cert = x509.load_pem_x509_certificate(certificate.encode("ascii"))
     public = cert.public_key().public_bytes(serialization.Encoding.DER,
                                            serialization.PublicFormat.SubjectPublicKeyInfo)
     assert b64(public) == qr["server_public_key"]
-    with connect(url, proxy=None, compression=None, max_size=65536,
-                 additional_headers=headers, open_timeout=10, close_timeout=1) as ws:
-        yield LabClient(ws, certificate)
+    c = LabClient(url or URL, certificate)
+    try:
+        yield c
+    finally:
+        c.close()
 
-
-def test_admission():
-    for url, headers, expected in (
-        (URL, {"Origin": "https://example.invalid"}, 403),
-        (URL, {"Authorization": "Bearer synthetic"}, 403),
-    ):
-        try:
-            with connect(url, proxy=None, additional_headers=headers):
-                raise AssertionError("Unexpected upgrade")
-        except InvalidStatus as error:
-            assert error.response.status_code == expected
-    # Two unfinished handshakes from one peer exhaust its concurrent slots.
-    with connect(URL, proxy=None, close_timeout=1) as first:
-        with connect(URL, proxy=None, close_timeout=1) as second:
-            try:
-                with connect(URL, proxy=None):
-                    raise AssertionError("Peer limit not enforced")
-            except InvalidStatus as error:
-                assert error.response.status_code == 429
-    print("PASS: native HA view rejects browser upgrade/auth headers and limits peers", flush=True)
-
+def test_admission(certificate, qr):
+    with channel(certificate, qr, PRODUCTION_URL) as c:
+        for headers in ({"Origin": "https://example.invalid"}, {"Authorization": "Bearer synthetic"},
+                        {"Cookie": "synthetic=ignored"}):
+            status, _ = c.post("server.info", {"id": 1, "op": "server.info"}, headers=headers)
+            assert status == 400
+        status, _ = c.post("server.info", {"id": 1, "op": "server.info"}, suffix="?test=1")
+        assert status == 400
+        status, _ = c.post("server.info", {"id": 1, "op": "server.info"},
+                           headers={"X-RAK-Session": "A"*43})
+        assert status == 403
+        assert c.call("server.info")["ok"]
+        assert not c.call("vehicle.state")["ok"]
+    print("PASS: actual HTTPS rejects unauthorized headers/query/session and unauthenticated read", flush=True)
 
 def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    test_admission()
+    global URL, PRODUCTION_URL
     from uuid import uuid4
     own = ws_call(admin, type="rak_ha_foundation_lab/journal", source=selected_label)["result"]
     foreign = ws_call(admin, type="rak_ha_foundation_lab/journal", source="synthetic-b" if selected_label == "synthetic-a" else "synthetic-a")["result"]
@@ -132,17 +109,14 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
     form = menu(admin, entry, "pair")
     assert form["step_id"] == "confirm"
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
-    # JVM client gets only the public key from the QR, never the additional
-    # certificate used by the Python fixture. No invitation secret is sent.
-    result = subprocess.run(["java", str(Path(__file__).resolve().parents[1] / "lab" / "TlsLabClient.java"),
-                             PRODUCTION_URL, qr["server_public_key"], "probe"],
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
-    assert "QR SPKI handshake and HA framed probe OK" in result.stdout
-    print("PASS: JVM QR-only SPKI handshake against actual HA route", flush=True)
+    assert qr["pairing_version"] == 2 and qr["local_url"].startswith("https://")
     certificates = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]
     certificate = certificates["certificate"]
     production_certificate = certificates["production_certificate"]
+    URL = f"https://127.0.0.1:{certificates['lab_port']}/api/rak_ha/v2"
+    PRODUCTION_URL = qr["local_url"] + "/api/rak_ha/v2"
+    assert PRODUCTION_URL.endswith(f":{certificates['production_port']}/api/rak_ha/v2")
+    test_admission(production_certificate, qr)
     private = ec.generate_private_key(ec.SECP256R1())
     public = private.public_key().public_bytes(serialization.Encoding.DER,
                                                serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -154,7 +128,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         return c.call("auth.prove", signature=sign(["RAK-HA-auth-lab-v1",
             challenge["server_id"], client, challenge["connection_id"], challenge["nonce"]]))
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
-        assert c.call("server.info")["result"] == {"api_version": 1, "server_id": qr["server_id"]}
+        assert c.call("server.info")["result"] == {"api_version": 2, "server_id": qr["server_id"]}
         assert not c.call("vehicle.state")["ok"]
         begin = c.call("pair.begin", invitation_id=qr["invitation_id"],
                        invitation=qr["invitation"], public_key=b64(public))["result"]
@@ -163,16 +137,31 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         proof = c.call("pair.prove", invitation_id=qr["invitation_id"], signature=signature)["result"]
         client = proof["client_id"]
         assert not login(c, client)["ok"]
-    # Plain GET is not a WebSocket test. Query/cookie cannot authenticate
-    # or alter the endpoint, but no longer cause false admission denials.
-    status, _ = request("GET", "/api/rak_ha/v1/connect?test=1")
-    assert status == 400
-    with channel(production_certificate, qr, PRODUCTION_URL + "?test=1",
-                 headers={"Cookie": "synthetic=ignored"}) as c:
-        assert c.call("server.info")["ok"]
-        assert not c.call("vehicle.state")["ok"]
+    assert request("GET", "/api/rak_ha/v1/connect")[0] == 404
+    assert request("POST", "/api/rak_ha/v2/session", body={})[0] == 403
     approved = submit(admin, form, {"code": proof["code"]}, options)
     assert approved["reason"] == "pairing_complete"
+    from test_external_https import external_proxy
+    with external_proxy() as (external_url, external_cert):
+        external = LabClient(external_url, external_cert)
+        try:
+            assert login(external, client)["ok"]
+            assert external.call("capabilities")["ok"]
+            with channel(production_certificate, qr, PRODUCTION_URL) as local:
+                assert login(local, client)["ok"]
+                status, _ = external.post("capabilities", {"id": 100, "op": "capabilities"},
+                                          headers={"X-RAK-Session": local.token})
+                assert status == 403
+                status, _ = local.post("capabilities", {"id": 100, "op": "capabilities"},
+                                       headers={"X-RAK-Session": external.token})
+                assert status == 403
+                assert local.call("vehicle.state")["ok"]
+            assert external.call("vehicle.state")["ok"]
+            status, _ = external.post("capabilities", {"id": external.rid, "op": "capabilities"})
+            assert status == 400  # duplicate request id closes session
+        finally:
+            external.close()
+    print("PASS: actual trusted external HTTPS route, route-bound sessions and replay denial", flush=True)
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert login(c, client)["ok"]
         state = c.call("vehicle.state")["result"]["fields"]
@@ -265,7 +254,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert not c.call("vehicle.location")["ok"]
         assert c.call("session.close")["ok"]
     events = expect("GET", "/api/rak_ha/connection_logs", 200, token=admin)["events"]
-    for stage, result in (("websocket_upgrade", "accepted_101"), ("inner_tls", "accepted"),
+    for stage, result in (("session", "created_201"), ("network_policy", "accepted"),
                           ("server.info", "ok"), ("auth.prove", "ok"),
                           ("auth.prove", "forbidden"), ("capabilities", "ok")):
         assert any(e["stage"] == stage and e["result"] == result for e in events), stage
@@ -478,7 +467,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
                        entry_id=entry, legacy=False)["result"]
     assert migrated == before, "Legacy migration changed phone permissions or duplicated system accounts"
     print("PASS: persisted legacy admin delegation migration, unchanged restricted/revoked phones", flush=True)
-    # HA recreates the inner self-signed certificate on runtime reload.
+    # HA recreates the local HTTPS certificate on runtime reload.
     # The long-term SPKI remains pinned to the original QR in channel().
     production_certificate = ws_call(
         admin, type="rak_ha_foundation_lab/certificate")["result"]["production_certificate"]
@@ -511,7 +500,7 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert revoked["reason"] == "phone_saved"
         try:
             assert not c.call("command.execute", offer_id=pending, confirm=True)["ok"]
-        except (ConnectionClosed, EOFError, ssl.SSLError):
+        except (EOFError, ssl.SSLError, OSError):
             pass  # The server may close a connection during a permissions write.
     with channel(production_certificate, qr, PRODUCTION_URL) as c:
         assert not login(c, client)["ok"]

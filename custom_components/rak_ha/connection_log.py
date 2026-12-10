@@ -37,7 +37,7 @@ class ConnectionLog:
         return record
 
     def snapshot(self):
-        return {"format": 1, "started_at": self.started_at, "capacity": MAX_EVENTS,
+        return {"format": 2, "started_at": self.started_at, "capacity": MAX_EVENTS,
                 "events": list(self.events)}
 
 
@@ -53,7 +53,10 @@ class DownloadConnectionLogView(HomeAssistantView):
         gateway = request.app[KEY_HASS].data.get(GATEWAY_RUNTIME)
         if gateway is None:
             return web.Response(status=503)
-        return web.Response(text=json.dumps(gateway.connection_log.snapshot(), indent=2),
+        snapshot = gateway.connection_log.snapshot()
+        snapshot["listener"] = {"port": gateway.listener.port, "available": bool(gateway.listener.origin()),
+                                "failure": gateway.listener.failure}
+        return web.Response(text=json.dumps(snapshot, indent=2),
                             content_type="application/json",
                             headers={"Content-Disposition": 'attachment; filename="rak-ha-connection-logs.json"',
                                      "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})

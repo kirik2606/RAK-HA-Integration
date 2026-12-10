@@ -68,18 +68,19 @@ async def async_setup_entry(hass, entry):
     await hass.config_entries.async_forward_entry_setups(entry, ["button"])
     websocket_api.async_register_command(hass, lab_prove)
     # This route exists only in the synthetic CI source component.
-    from custom_components.rak_ha.gateway import GatewayView
+    from custom_components.rak_ha.gateway import RestGateway
     if "rak_ha_foundation_lab.gateway" not in hass.data:
-        class LabGateway(GatewayView):
-            url = "/api/rak_ha_lab/v1/connect"
-            name = "api:rak_ha_lab:connect"
-
+        class LabGateway(RestGateway):
             def scenario_adapter(self, session, permission):
                 return lab_scenario_adapter(self.hass)
-        gateway = LabGateway(hass)
-        hass.http.register_view(gateway)
+        gateway = LabGateway(hass, port_key="rak_ha_foundation_lab.https_port")
         hass.data["rak_ha_foundation_lab.gateway"] = gateway
+        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+        async def stop_lab(_event):
+            await gateway.stop()
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_lab)
         websocket_api.async_register_command(hass, lab_certificate)
+        websocket_api.async_register_command(hass, lab_hold)
         websocket_api.async_register_command(hass, lab_ledger)
         websocket_api.async_register_command(hass, lab_journal)
         websocket_api.async_register_command(hass, lab_native_compile)
@@ -128,10 +129,14 @@ async def lab_certificate(hass, connection, msg):
     from custom_components.rak_ha import SECURITY_RUNTIME, GATEWAY_RUNTIME
     store = hass.data[SECURITY_RUNTIME]
     gateway = hass.data["rak_ha_foundation_lab.gateway"]
-    _context, pem = await gateway.tls_context(store)
-    _context, production = await hass.data[GATEWAY_RUNTIME].tls_context(store)
-    connection.send_result(msg["id"], {"certificate": pem.decode("ascii"),
-                                       "production_certificate": production.decode("ascii")})
+    if gateway.listener.identity != store.identity():
+        await gateway.stop()
+    await gateway.start(store)
+    production = hass.data[GATEWAY_RUNTIME].listener
+    connection.send_result(msg["id"], {"certificate": gateway.listener.certificate_pem.decode("ascii"),
+                                       "lab_port": gateway.listener.port,
+                                       "production_certificate": production.certificate_pem.decode("ascii"),
+                                       "production_port": production.port})
 
 @websocket_api.websocket_command({"type": "rak_ha_foundation_lab/ledger", "operation": str})
 @websocket_api.require_admin
@@ -345,3 +350,11 @@ def lab_scenario_adapter(hass):
 @websocket_api.async_response
 async def lab_press_counts(hass, connection, msg):
     connection.send_result(msg["id"], dict(hass.data.get("rak_ha_foundation_lab.presses", {})))
+
+@websocket_api.websocket_command({"type": "rak_ha_foundation_lab/hold"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def lab_hold(hass, connection, msg):
+    from custom_components.rak_ha import RECOVERY_RUNTIME
+    await hass.data[RECOVERY_RUNTIME].async_pause()
+    connection.send_result(msg["id"], {"paused": True})

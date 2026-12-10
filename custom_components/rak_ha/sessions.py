@@ -122,6 +122,9 @@ class ConnectionSession:
             return False
         return True
 
+    def authenticated(self):
+        return self._active()
+
     def permits(self, permission):
         if not self._active():
             return False

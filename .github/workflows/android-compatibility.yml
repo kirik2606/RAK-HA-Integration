@@ -95,7 +95,7 @@ jobs:
         run: |
           set -eu
           config_dir="$(mktemp -d)"
-          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 127.0.0.2\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
           printf '[]\n' > "$config_dir/automations.yaml"
           mkdir -p "$config_dir/custom_components"
           cp -R custom_components/rak_ha "$config_dir/custom_components/"

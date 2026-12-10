@@ -1,4 +1,4 @@
-name: Publish RAK HA 1.0.6
+name: Publish RAK HA 2.0.0
 on:
   workflow_run:
     workflows: ["HA foundation smoke tests", "Android Keystore and real HA transport", "Repository validation"]
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: rak-ha-release-1-0-6
+  group: rak-ha-release-2-0-0
   cancel-in-progress: false
 jobs:
   gate:
@@ -56,10 +56,10 @@ jobs:
       - name: Validate exact release package and wire contract
         run: |
           python research/release/check_wire.py
-          python research/release/check_package.py --version 1.0.6 --output "$RUNNER_TEMP/rak_ha-1.0.6.zip"
+          python research/release/check_package.py --version 2.0.0 --output "$RUNNER_TEMP/rak_ha-2.0.0.zip"
           cd "$RUNNER_TEMP"
-          sha256sum rak_ha-1.0.6.zip > rak_ha-1.0.6.zip.sha256
-          sha256sum --check rak_ha-1.0.6.zip.sha256
+          sha256sum rak_ha-2.0.0.zip > rak_ha-2.0.0.zip.sha256
+          sha256sum --check rak_ha-2.0.0.zip.sha256
       - name: Publish once, only tested main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,15 +72,15 @@ jobs:
           for workflow in foundation.yml android-compatibility.yml validate.yml; do
             test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=main&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
           done
-          if gh release view v1.0.6 --repo "$REPO" >/dev/null 2>&1; then
-            echo "v1.0.6 already published; refusing modification"
+          if gh release view v2.0.0 --repo "$REPO" >/dev/null 2>&1; then
+            echo "v2.0.0 already published; refusing modification"
             exit 0
           fi
           # Never reuse an independently created tag.
-          if git ls-remote --exit-code --tags origin refs/tags/v1.0.6 >/dev/null; then
-            echo "Tag v1.0.6 already exists without the release; refusing reuse"
+          if git ls-remote --exit-code --tags origin refs/tags/v2.0.0 >/dev/null; then
+            echo "Tag v2.0.0 already exists without the release; refusing reuse"
             exit 1
           else
             test "$?" -eq 2
           fi
-          gh release create v1.0.6 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 1.0.6" --notes-file docs/RELEASE_1.0.6.md "$RUNNER_TEMP/rak_ha-1.0.6.zip" "$RUNNER_TEMP/rak_ha-1.0.6.zip.sha256"
+          gh release create v2.0.0 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.0" --notes-file docs/RELEASE_2.0.0.md "$RUNNER_TEMP/rak_ha-2.0.0.zip" "$RUNNER_TEMP/rak_ha-2.0.0.zip.sha256"
