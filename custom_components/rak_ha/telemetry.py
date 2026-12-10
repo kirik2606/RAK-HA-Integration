@@ -70,9 +70,10 @@ ALL_FIELDS = {**DISPLAY_FIELDS, **LOCATION}
 # Prizrak 1.0.3 const.SENSOR_TYPES declares these native units, but its
 # sensor.py sets _attr_unit_of_measurement instead of _attr_native_unit_of_measurement.
 # HA 2026.12 can therefore omit the unit entirely. Only exact registered
-# source fields may use their known native unit for read-only display/history.
-# A nonempty unexpected unit still fails validation. Never use this fallback
-# as evidence for autonomous actions or native numeric conditions.
+# source fields may use their known native unit for display/history and
+# allowlisted native numeric comparisons (see native_scenarios).
+# An unexpected explicit unit still fails validation. The strict snapshot
+# for independent automatic safety checks never uses this fallback.
 DISPLAY_UNIT_FALLBACK = {
     key: field.unit for key, field in ALL_FIELDS.items()
     if field.domain == "sensor" and field.unit is not None

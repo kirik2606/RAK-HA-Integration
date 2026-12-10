@@ -10,7 +10,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .scenarios import InvalidScenario, validate_scenario, NUMERIC_FIELDS, BINARY_FIELDS
 from .security_store import canonical_uuid
-from .telemetry import FIELDS, resolve_entity
+from .telemetry import FIELDS, DISPLAY_UNIT_FALLBACK, resolve_entity
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 ACTION = "rak_ha.execute_scenario"
@@ -21,14 +21,31 @@ def native_id(scenario_id):
     return "rak_ha_" + canonical_uuid(scenario_id)
 
 
+def native_unit_matches(state, key):
+    """Native comparisons use source numbers, not display-converted values.
+
+    Missing units are accepted only for explicitly mapped numeric source
+    fields. An explicitly different unit is never silently discarded.
+    Independent automatic safety snapshots remain strict.
+    """
+    field = FIELDS.get(key)
+    if state is None or field is None:
+        return False
+    unit = state.attributes.get("unit_of_measurement")
+    return unit == field.unit or (
+        unit is None and key in NUMERIC_FIELDS
+        and DISPLAY_UNIT_FALLBACK.get(key) == field.unit
+    )
+
+
 def native_entity(hass, binding, key):
-    """Reject missing entities and noncanonical units for native comparisons."""
+    """Resolve only registry-bound entities with canonical or known absent units."""
     field = FIELDS.get(key)
     if field is None:
         raise InvalidScenario("Unsupported field")
     entity_id = resolve_entity(hass, binding, field)
     state = hass.states.get(entity_id) if entity_id else None
-    if state is None or state.attributes.get("unit_of_measurement") != field.unit:
+    if not native_unit_matches(state, key):
         raise InvalidScenario("Entity or unit unavailable")
     return entity_id
 

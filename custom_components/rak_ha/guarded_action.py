@@ -17,7 +17,7 @@ from .security_store import canonical_uuid
 from .commands import automatic_source_reason
 from .execution import ExecutionError, LimitDenied, vehicle_scope
 from .source_commands import resolve_command
-from .native_scenarios import native_id, native_entity, logical_spec
+from .native_scenarios import native_id, native_entity, native_unit_matches, logical_spec
 from .scenarios import InvalidScenario
 from .telemetry import Telemetry, TelemetryUnavailable
 
@@ -109,6 +109,8 @@ def native_trigger_matches(trace, entity_id, spec, resolver):
             return (platform == "state" and old.state == ("on" if rule["from"] else "off")
                     and new.state == ("on" if rule["to"] else "off"))
         if kind == "threshold" and platform == "numeric_state":
+            if not all(native_unit_matches(state, rule["field"]) for state in (old, new)):
+                return False
             before, after = float(old.state), float(new.state)
             if not isfinite(before) or not isfinite(after):
                 return False
@@ -207,6 +209,13 @@ def register_guarded_action(hass):
                         or not ownership.owns(identifier, binding, expected_config)):
                     return "authorization_changed", None
                 try:
+                    # Recheck native entity bindings/units before and after the
+                    # durable reservation. Do not reinterpret a changed unit.
+                    try:
+                        if logical_spec(expected_config, identifier, resolver) != spec:
+                            return "native_configuration_changed", None
+                    except InvalidScenario:
+                        return "native_configuration_changed", None
                     snapshot = Telemetry(hass).snapshot(entry.entry_id)
                     reason = automatic_source_reason(snapshot, spec["action"])
                     if reason is not None:
