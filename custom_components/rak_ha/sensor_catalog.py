@@ -105,8 +105,10 @@ def custom_rows(hass, binding, *, location):
         unit = definition.get("unit") or None
         if not isinstance(name, str) or not name.strip() or len(name) > 100 or not name.isprintable():
             continue
-        name = name.strip()[:80]
-        if unit is not None and (not isinstance(unit, str) or len(unit) > 32 or not unit.isprintable()):
+        # Android bounds names and units in UTF-16 code units.
+        name = name.strip().encode("utf-16-le")[:160].decode("utf-16-le", errors="ignore")
+        if unit is not None and (not isinstance(unit, str) or not unit.isprintable()
+                                 or not unit.strip() or len(unit.encode("utf-16-le")) > 48):
             continue
         unique_id = f"rak_car_custom_{entry_id}_{sensor_id}"
         entity_id = registry.async_get_entity_id("sensor", PRIMARY_SOURCE_DOMAIN, unique_id)
