@@ -465,15 +465,21 @@ def test_native_extended_actions(admin, entry, label):
     speed = "sensor." + stem + "_speed"
     old_speed = expect("GET", "/api/states/" + speed, 200, token=admin)
     old_battery = expect("GET", "/api/states/" + battery, 200, token=admin)
+    guard = "binary_sensor." + stem + "_guard"
+    lock = "binary_sensor." + stem + "_central_lock"
+    old_guard = expect("GET", "/api/states/" + guard, 200, token=admin)
+    old_lock = expect("GET", "/api/states/" + lock, 200, token=admin)
     def set_state(entity, value, attrs):
         expect("POST", "/api/states/" + entity, 200, token=admin,
                body={"state": str(value), "attributes": attrs})
-    # The explicit owner decision removes vehicle-state vetoes for these
-    # actions only. The strict start/stop tests run separately.
+    # Guard actions retain their agreed separate movement policy, but must
+    # not duplicate an already reached state. Start/stop tested separately.
     set_state(speed, 42, {"unit_of_measurement": "km/h"})
     initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
     expected = dict(initial)
     for action in ("guard_on", "guard_off", "notify"):
+        set_state(guard, "off" if action == "guard_on" else "on", old_guard["attributes"])
+        set_state(lock, "off", old_lock["attributes"])
         set_state(battery, 12.5, {})
         compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile",
                            operation=action)["result"]
@@ -519,6 +525,8 @@ def test_native_extended_actions(admin, entry, label):
         await_entity(admin, key, present=False)
     set_state(speed, old_speed["state"], old_speed["attributes"])
     set_state(battery, old_battery["state"], old_battery["attributes"])
+    set_state(guard, old_guard["state"], old_guard["attributes"])
+    set_state(lock, old_lock["state"], old_lock["attributes"])
     grant = menu(admin, entry, "autonomous")
     assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
     print("PASS: actual native guard on/off synthetic counters and HA notification; direct invocation denied", flush=True)
