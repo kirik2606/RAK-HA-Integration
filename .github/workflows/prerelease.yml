@@ -1,15 +1,15 @@
-name: Publish RAK HA 2.0.1rc5 candidate
+name: Publish RAK HA 2.0.1 stable release
 on:
   push:
-    branches: ['rc/2.0.1rc5']
+    branches: ['release/2.0.1']
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: rak-ha-rc-2-0-1-rc5
+  group: rak-ha-rc-2-0-1
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/rc/2.0.1rc5'
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release/2.0.1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -24,10 +24,10 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 110); do
-            test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc5" --jq .object.sha)" = "$EXPECTED_SHA"
+            test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.1" --jq .object.sha)" = "$EXPECTED_SHA"
             ready=true
             for workflow in foundation.yml android-compatibility.yml validate.yml; do
-              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc5&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
+              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
               case "$result" in
                 success) ;;
                 "") ready=false ;;
@@ -39,7 +39,7 @@ jobs:
             android_head="$(gh api repos/kirik2606/RAK-HA/pulls/22 --jq .head.sha)"
             [[ "$android_head" =~ ^[0-9a-f]{40}$ ]]
             registry="$(gh api "repos/kirik2606/RAK-HA/contents/COMPATIBILITY.json?ref=$android_head" --jq .content | base64 --decode)"
-            if ! jq -e --arg sha "$EXPECTED_SHA" '.releases["5.2.3"].integration == [{"version":"2.0.1rc5","revision":$sha}]' <<< "$registry" >/dev/null; then
+            if ! jq -e --arg sha "$EXPECTED_SHA" '.releases["5.2.4"].integration == [{"version":"2.0.1","revision":$sha}]' <<< "$registry" >/dev/null; then
               ready=false
             else
               android_run="$(gh api "repos/kirik2606/RAK-HA/actions/workflows/build.yml/runs?event=pull_request&head_sha=$android_head&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .id // ""')"
@@ -68,14 +68,14 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13.5'
-      - name: Verify and package exact RC
+      - name: Verify and package exact stable revision
         run: |
           python research/release/check_wire.py
-          python research/release/check_package.py --version 2.0.1rc5 --output "$RUNNER_TEMP/rak_ha-2.0.1rc5.zip"
+          python research/release/check_package.py --version 2.0.1 --output "$RUNNER_TEMP/rak_ha-2.0.1.zip"
           cd "$RUNNER_TEMP"
-          sha256sum rak_ha-2.0.1rc5.zip > rak_ha-2.0.1rc5.zip.sha256
-          sha256sum --check rak_ha-2.0.1rc5.zip.sha256
-      - name: Publish pre-release once, not latest
+          sha256sum rak_ha-2.0.1.zip > rak_ha-2.0.1.zip.sha256
+          sha256sum --check rak_ha-2.0.1.zip.sha256
+      - name: Publish stable release once
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -83,16 +83,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc5" --jq .object.sha)" = "$EXPECTED_SHA"
+          test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.1" --jq .object.sha)" = "$EXPECTED_SHA"
           for workflow in foundation.yml android-compatibility.yml validate.yml; do
-            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc5&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
+            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
           done
-          if gh release view v2.0.1rc5 --repo "$REPO" >/dev/null 2>&1; then
-            echo "RC already published; refusing modification"; exit 0
+          if gh release view v2.0.1 --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release already published; refusing modification"; exit 0
           fi
-          if git ls-remote --exit-code --tags origin refs/tags/v2.0.1rc5 >/dev/null; then
-            echo "RC tag already exists; refusing reuse"; exit 1
+          if git ls-remote --exit-code --tags origin refs/tags/v2.0.1 >/dev/null; then
+            echo "Release tag already exists; refusing reuse"; exit 1
           else
             test "$?" -eq 2
           fi
-          gh release create v2.0.1rc5 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.1rc5" --notes-file docs/RELEASE_2.0.1rc5.md --prerelease --latest=false "$RUNNER_TEMP/rak_ha-2.0.1rc5.zip" "$RUNNER_TEMP/rak_ha-2.0.1rc5.zip.sha256"
+          gh release create v2.0.1 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.1" --notes-file docs/RELEASE_2.0.1.md --latest=true "$RUNNER_TEMP/rak_ha-2.0.1.zip" "$RUNNER_TEMP/rak_ha-2.0.1.zip.sha256"
