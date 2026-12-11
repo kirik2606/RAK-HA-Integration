@@ -264,9 +264,8 @@ def register_guarded_action(hass):
                         if not hass.services.has_service("persistent_notification", "create"):
                             return "notification_unavailable", None
                         return None, "persistent_notification.create"
-                    # Owner approved guard commands independent of vehicle
-                    # state. Start/stop retain their original safety veto.
-                    if spec["action"] in LEGACY_ACTIONS:
+                    # Reject duplicate known-state commands; start/stop retain movement veto.
+                    if spec["action"] in LEGACY_ACTIONS or spec["action"] in ("guard_on", "guard_off"):
                         snapshot = Telemetry(hass).snapshot(entry.entry_id)
                         reason = automatic_source_reason(snapshot, spec["action"])
                         if reason is not None:

@@ -106,16 +106,16 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         expect("POST", "/api/states/sensor.rak_car_rak_only_future_metric", 200, token=admin,
                body={"state": "42", "attributes": {k:v for k,v in stale.items() if k != "unit_of_measurement"}})
         extras = {r["id"]: r for r in c.call("vehicle.state_extended")["result"]["sensors"]}
-        assert extras["future_metric"]["quality"] == "unavailable"
-        assert extras["future_metric"]["value"] is None
-        assert extras["future_metric"]["last_known_value"] == 42
+        assert extras["future_metric"]["quality"] == "unverified"
+        assert extras["future_metric"]["value"] == 42
+        assert "last_known_value" not in extras["future_metric"]
         display_battery = c.call("vehicle.state_extended")["result"]["fields"]["battery_voltage"]
-        assert display_battery["value"] is None and display_battery["quality"] == "unavailable"
-        assert display_battery["last_known_value"] == 13.1
+        assert display_battery["value"] == 13.1 and display_battery["quality"] == "unverified"
+        assert "last_known_value" not in display_battery
         delta = c.call("vehicle.events")["result"]
-        assert delta["fields"]["battery_voltage"]["value"] is None
+        assert delta["fields"]["battery_voltage"]["value"] == 13.1
         assert delta["fields"]["battery_voltage"]["ha_observed_at"] == stale["field_observed_at"]
-        assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unavailable"
+        assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unverified"
         spec = {"name": "Synthetic RAK Car", "trigger": {"type": "time", "at": "08:00", "weekdays": [0]},
                 "conditions": {"field": "battery_voltage", "operator": "gt", "value": 12},
                 "action": "guard_on"}

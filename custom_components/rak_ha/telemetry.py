@@ -123,7 +123,6 @@ def normalized_number(raw, actual_unit, field):
 # These source-generated/identity values are display metadata, not
 # per-field observations of the vehicle. Keep their HA timestamp semantics.
 DISPLAY_METADATA = frozenset({"serial_no", "last_update", "last_device_exchange_time"})
-MAX_SOURCE_AGE_SECONDS = 120
 
 
 def source_observed_at(state, *, at=None):
@@ -151,21 +150,19 @@ def source_observed_at(state, *, at=None):
 
 
 def source_observation_usable(state, *, at=None):
-    """RAK Car local observation metadata, never a physical measurement.
+    """Known source value in the current published session, not physical freshness.
 
-    Missing, future, stale and pre-reconnect observations fail closed.
-    For Recorder pass the historical HA observation time, not wall clock.
+    RAK Car 1.0.0 retains values but marks them stale after two minutes or
+    a connection transition. The agreed Prizrak-like policy does not expire
+    these values by age. Unknown, contradictory metadata and real source
+    unavailability still fail closed.
     """
-    if state is None:
+    if state is None or state.state in ("unknown", "unavailable"):
         return False
     attrs = state.attributes
-    if attrs.get("quality") != "unverified" or attrs.get("last_known") is not False:
-        return False
-    reference = at if at is not None else datetime.now(timezone.utc)
-    observed = source_observed_at(state, at=reference)
-    if observed is None:
-        return False
-    return 0 <= (reference - observed).total_seconds() < MAX_SOURCE_AGE_SECONDS
+    known = ((attrs.get("quality") == "unverified" and attrs.get("last_known") is False)
+             or (attrs.get("quality") == "stale" and attrs.get("last_known") is True))
+    return known and source_observed_at(state, at=at) is not None
 
 
 def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False, include_last_known=False):
@@ -189,22 +186,11 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     if raw == "unknown":
         result["quality"] = "unknown"
         return result
-    # RAK Car preserves stale values as HA states. The existing mobile wire
-    # has no stale quality: suppress them rather than advertise fresh values.
-    # Synthetic timestamps/serial are display-only and not field observations.
-    stale_display = False
+    # Retain known typed observations without age expiry. Do not invent a
+    # new receipt time or claim physical freshness. Source disconnect clears
+    # its published state, and unknown/null remains unavailable.
     if field_observation and not source_observation_usable(state, at=reference):
-        # Only the extended display response may carry a separate last-known
-        # value. Never promote it to the live value or change the strict path.
-        attrs = state.attributes
-        observed = source_observed_at(state, at=reference)
-        stale_display = (include_last_known and display and not historical
-                         and observed is not None
-                         and ((attrs.get("quality") == "stale" and attrs.get("last_known") is True)
-                              or (attrs.get("quality") == "unverified" and attrs.get("last_known") is False
-                                  and (reference - observed).total_seconds() >= MAX_SOURCE_AGE_SECONDS)))
-        if not stale_display:
-            return result
+        return result
     try:
         if field.domain == "binary_sensor":
             if raw not in ("on", "off"):
@@ -234,9 +220,6 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
             value = normalized_number(raw, actual_unit, field)
     except (ValueError, TypeError, OverflowError):
         result["quality"] = "invalid"
-        return result
-    if stale_display:
-        result["last_known_value"] = value
         return result
     result["value"] = value
     # The source may merge stale fields or map absent binary values to off.

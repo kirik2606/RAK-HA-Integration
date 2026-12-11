@@ -119,8 +119,8 @@ class Sources(TestCase):
         state.attributes["last_known"] = True
         stale = project(state, field, display=True, source="rak_car")
         self.assertEqual(stale["ha_observed_at"], received)
-        self.assertIsNone(stale["value"])
-        self.assertEqual(stale["quality"], "unavailable")
+        self.assertEqual(stale["value"], 0)
+        self.assertEqual(stale["quality"], "unverified")
         for raw in (None, "bad", "2026-01-01T00:00:00", 123, "x" * 65,
                     (datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()):
             bad = self.state(field_observed_at=raw)
@@ -139,20 +139,17 @@ class Sources(TestCase):
         self.assertEqual(result["ha_observed_at"], metadata.last_updated.isoformat())
         self.assertEqual(result["value"], "synthetic")
 
-    def test_extended_last_known_is_not_live_evidence(self):
+    def test_known_values_do_not_expire(self):
         field = FIELDS["speed"]
-        for state in (self.state("12", seconds=121), self.state("12", quality="stale", last_known=True)):
+        for state in (self.state("12", seconds=121), self.state("12", seconds=86400),
+                      self.state("12", quality="stale", last_known=True)):
             strict = project(state, field, display=True, source="rak_car")
             extended = project(state, field, display=True, source="rak_car", include_last_known=True)
-            self.assertIsNone(strict["value"])
+            self.assertEqual(strict, extended)
+            self.assertEqual(strict["value"], 12)
+            self.assertEqual(strict["quality"], "unverified")
             self.assertNotIn("last_known_value", strict)
-            self.assertIsNone(extended["value"])
-            self.assertEqual(extended["quality"], "unavailable")
-            self.assertEqual(extended["last_known_value"], 12)
-            self.assertEqual(automatic_motion_reason({"fields":{"speed": extended}}), "motion_unknown")
-        fresh = project(self.state("12", seconds=119), field, display=True, source="rak_car", include_last_known=True)
-        self.assertEqual(fresh["value"], 12)
-        self.assertNotIn("last_known_value", fresh)
+            self.assertEqual(automatic_motion_reason({"fields":{"speed": strict}}), "vehicle_moving")
         for state in (self.state("12", field_observed_at=None), self.state("12", seconds=-5),
                       self.state("12", last_known=True), self.state("unknown", seconds=150),
                       self.state("12", seconds=150, unit_of_measurement="V")):
@@ -167,8 +164,8 @@ class Sources(TestCase):
         self.assertEqual(reading["value"], 0)
         self.assertEqual(reading["quality"], "unverified")
         self.assertIsNone(reading["vehicle_measured_at"])
-        for bad in (self.state(seconds=121), self.state(seconds=-10),
-                    self.state(quality="stale", last_known=True),
+        for bad in (self.state(seconds=-10),
+                    self.state(quality="stale", last_known=False),
                     self.state(field_observed_at=None), self.state(last_known=True)):
             reading = project(bad, field, display=True, source="rak_car")
             self.assertIsNone(reading["value"])
@@ -179,9 +176,9 @@ class Sources(TestCase):
         old = self.state(seconds=1000)
         old.last_updated -= timedelta(seconds=999)
         self.assertEqual(project(old, field, display=True, historical=True, source="rak_car")["value"], 0)
-        self.assertIsNone(project(old, field, display=True, source="rak_car")["value"])
+        self.assertEqual(project(old, field, display=True, source="rak_car")["value"], 0)
 
-    def test_stale_native_threshold_cannot_trigger(self):
+    def test_known_native_threshold_ignores_age(self):
         old, new = self.state("0"), self.state("10")
         spec = {"trigger": {"type": "threshold", "field": "speed", "direction": "above", "value": 5}}
         row = Mock()
@@ -191,10 +188,11 @@ class Sources(TestCase):
         trace = {"trigger/0": [row]}
         self.assertTrue(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
         old.attributes["quality"] = "stale"
-        self.assertFalse(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
+        old.attributes["last_known"] = True
+        self.assertTrue(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
 
 class SubscriptionExpiry(IsolatedAsyncioTestCase):
-    async def test_timeout_projects_expiry_without_ha_event(self):
+    async def test_timeout_does_not_expire_known_fields(self):
         state = Sources().state("0", seconds=1)
         field = FIELDS["speed"]
         original = project(state, field, source="rak_car", display=True)
@@ -217,10 +215,7 @@ class SubscriptionExpiry(IsolatedAsyncioTestCase):
             clock.now.return_value = future
             with patch("custom_components.rak_ha.events.WAIT_SECONDS", 0):
                 result = await subscription.next()
-                self.assertEqual(result["kind"], "delta")
-                self.assertEqual(result["fields"]["speed"]["quality"], "unavailable")
-                self.assertIsNone(result["fields"]["speed"]["value"])
-                self.assertEqual(result["fields"]["speed"]["ha_observed_at"], original["ha_observed_at"])
+                self.assertEqual(result["kind"], "idle")
                 self.assertEqual((await subscription.next())["kind"], "idle")
         subscription.close()
 
