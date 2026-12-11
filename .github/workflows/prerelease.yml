@@ -16,6 +16,8 @@ jobs:
       contents: read
       actions: read
     steps:
+      # Re-run all server and Android checks on the final revision, including
+      # the updated end-to-end catalog assertions and pinned client probe.
       - name: Require all successful push runs on exact candidate
         env:
           GH_TOKEN: ${{ github.token }}
