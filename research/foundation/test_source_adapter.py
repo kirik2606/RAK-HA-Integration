@@ -1,7 +1,8 @@
 """Source-specific compatibility, no vehicle, no network."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest import TestCase, main
+import asyncio
+from unittest import TestCase, IsolatedAsyncioTestCase, main
 from unittest.mock import patch, Mock
 
 from custom_components.rak_ha.const import source_domain
@@ -12,6 +13,7 @@ from homeassistant.config_entries import ConfigEntryState
 from custom_components.rak_ha.commands import automatic_motion_reason
 from custom_components.rak_ha.guarded_action import native_trigger_matches
 from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, MAX_SENSORS
+from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
     def test_catalog_declared_types_and_location(self):
@@ -169,6 +171,37 @@ class Sources(TestCase):
         self.assertTrue(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
         old.attributes["quality"] = "stale"
         self.assertFalse(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
+
+class SubscriptionExpiry(IsolatedAsyncioTestCase):
+    async def test_timeout_projects_expiry_without_ha_event(self):
+        state = Sources().state("0", seconds=1)
+        field = FIELDS["speed"]
+        original = project(state, field, source="rak_car", display=True)
+        self.assertEqual(original["value"], 0)
+        subscription = Subscription.__new__(Subscription)
+        subscription.closed = False
+        subscription.scope = "state"
+        subscription.sequence = 0
+        subscription.dirty = asyncio.Event()
+        subscription.mapping = {"speed": "sensor.synthetic"}
+        subscription._mapping = lambda: subscription.mapping
+        subscription._authorize = Mock()
+        subscription.remove_listener = Mock()
+        subscription.previous = {"fields": {"speed": original}}
+        subscription._snapshot = lambda: {"fields": {"speed": project(
+            state, field, source="rak_car", display=True)}}
+        # Simulate the passage of time, without any update or dirty event.
+        future = datetime.now(timezone.utc) + timedelta(seconds=121)
+        with patch("custom_components.rak_ha.telemetry.datetime", wraps=datetime) as clock:
+            clock.now.return_value = future
+            with patch("custom_components.rak_ha.events.WAIT_SECONDS", 0):
+                result = await subscription.next()
+                self.assertEqual(result["kind"], "delta")
+                self.assertEqual(result["fields"]["speed"]["quality"], "unavailable")
+                self.assertIsNone(result["fields"]["speed"]["value"])
+                self.assertEqual(result["fields"]["speed"]["ha_observed_at"], original["ha_observed_at"])
+                self.assertEqual((await subscription.next())["kind"], "idle")
+        subscription.close()
 
 if __name__ == "__main__":
     main()
