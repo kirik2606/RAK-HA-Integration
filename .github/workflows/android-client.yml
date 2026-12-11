@@ -1,4 +1,4 @@
-name: Pinned Android 5.2.4 client against Integration 2.0.2
+name: Pinned Android 5.2.4 client against Integration 2.0.3
 on:
   workflow_call:
 permissions:
@@ -31,7 +31,7 @@ jobs:
           source = contract.read_text()
           old = 'require("2.0.1".equals(expectedServer));'
           assert source.count(old) == 1
-          contract.write_text(source.replace(old, 'require("2.0.2".equals(expectedServer));'))
+          contract.write_text(source.replace(old, 'require("2.0.3".equals(expectedServer));'))
           path = Path("app/src/androidTest/java/ru/rak/ha/RakCarReadProbe.java")
           source = path.read_text()
           anchor = '            JSONObject summary=RakTelemetrySummary.of(caps,fields,new JSONObject(),reply);'
@@ -72,11 +72,11 @@ jobs:
   emulator:
     # Integration checks use debug/test APKs and no release secrets.
     needs: build
-    name: android-api-v2 (API ${{ matrix.api }}, Integration 2.0.2)
+    name: android-api-v2 (API ${{ matrix.api }}, Integration 2.0.3)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      RAK_SERVER_VERSION: 2.0.2
+      RAK_SERVER_VERSION: 2.0.3
     strategy:
       fail-fast: false
       matrix:
@@ -118,12 +118,12 @@ jobs:
           import json
           from pathlib import Path
           manifest = json.loads(Path("isolated-integration/custom_components/rak_ha/manifest.json").read_text())
-          assert manifest["version"] == "2.0.2"
+          assert manifest["version"] == "2.0.3"
           path = Path("tests/test_rak_api_android.py")
           source = path.read_text()
           old = 'assert server == "2.0.1"'
           assert source.count(old) == 1
-          path.write_text(source.replace(old, 'assert server == "2.0.2"'))
+          path.write_text(source.replace(old, 'assert server == "2.0.3"'))
           PY
       - name: Install host test dependencies
         run: python -m pip install -r isolated-integration/research/lab/requirements.txt cryptography==46.0.3

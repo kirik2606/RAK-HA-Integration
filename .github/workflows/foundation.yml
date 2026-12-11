@@ -2,6 +2,7 @@ name: HA foundation smoke tests
 on:
   push:
     paths:
+      - '.github/workflows/android-client.yml'
       - '.github/workflows/prerelease.yml'
       - '.github/workflows/validate.yml'
       - 'custom_components/rak_ha/**'
