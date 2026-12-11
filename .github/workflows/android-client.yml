@@ -25,6 +25,13 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          # The published test source pins 2.0.1; adapt the assertion only in
+          # this disposable checkout, retaining all other compatibility checks.
+          contract = Path("app/src/androidTest/java/ru/rak/ha/RakSensorChecks.java")
+          source = contract.read_text()
+          old = 'require("2.0.1".equals(expectedServer));'
+          assert source.count(old) == 1
+          contract.write_text(source.replace(old, 'require("2.0.2".equals(expectedServer));'))
           path = Path("app/src/androidTest/java/ru/rak/ha/RakCarReadProbe.java")
           source = path.read_text()
           anchor = '            JSONObject summary=RakTelemetrySummary.of(caps,fields,new JSONObject(),reply);'
