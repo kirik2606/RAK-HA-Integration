@@ -33,6 +33,9 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
     assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]
     # A refused alternative source cannot disturb the existing legacy gateway.
     assert len(loaded(admin, "rak_ha")) == 2
+    titles = {e["entry_id"]: e["title"] for e in loaded(admin, "rak_ha")}
+    assert titles[legacy_entry] == "My first car"
+    assert titles[entry] == choice["label"]
     assert submit(admin, start(admin, "rak_ha"),
                   {"vehicle": duplicate["value"], "external_url": ""})["reason"] == "already_configured"
     form = menu(admin, entry, "pair")

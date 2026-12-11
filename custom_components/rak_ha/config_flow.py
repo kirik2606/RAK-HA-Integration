@@ -65,7 +65,7 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if selected is None:
                 errors[CONF_VEHICLE] = "vehicle_unavailable"
             if not errors:
-                binding, _label = selected
+                binding, label = selected
                 # Both providers use the same cloud vehicle ID and execution ledger.
                 # Do not create two gateways to one vehicle via different providers.
                 await self.async_set_unique_id(binding.unique_id)
@@ -73,7 +73,7 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if source_conflict(self.hass, binding.as_data()):
                     return self.async_abort(reason="already_configured")
                 return self.async_create_entry(
-                    title="RAK HA",
+                    title=user_input.get("name", "").strip() or label,
                     data=binding.as_data(),
                     options={
                         CONF_LOCAL_URL: "",
@@ -93,6 +93,8 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
+            probatio.Optional("name", default=(user_input or {}).get("name", "")):
+                selector.TextSelector(),
             **address_fields(user_input),
         }
         return self.async_show_form(

@@ -3,10 +3,11 @@
     "step": {
       "user": {
         "title": "Select a vehicle",
-        "description": "Choose a vehicle and optionally its external HTTPS address. The integration detects the local HTTPS address automatically.",
+        "description": "Choose a vehicle and optionally its external HTTPS address. The integration detects the local HTTPS address automatically. Enter a custom service name or leave it blank to use the selected vehicle label.",
         "data": {
           "vehicle": "Vehicle",
-          "external_url": "External HTTPS address (optional)"
+          "external_url": "External HTTPS address (optional)",
+          "name": "Service name (optional)"
         }
       }
     },

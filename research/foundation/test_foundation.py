@@ -668,13 +668,15 @@ def main():
     choices = selection(flow)
     assert len(choices) == 2, "Two synthetic vehicles expected"
     selected = choices[0]["value"]
-    data = {"vehicle": selected, "external_url": "http://example.invalid"}
+    data = {"vehicle": selected, "external_url": "http://example.invalid", "name": "  My first car  "}
     invalid = submit(admin, flow, data)
     assert invalid["type"] == "form" and invalid["errors"]["external_url"] == "invalid_external_url"
     data["external_url"] = "https://example.invalid"
     created = submit(admin, invalid, data)
     assert created["type"] == "create_entry"
-    entry = loaded(admin, "rak_ha")[0]["entry_id"]
+    configured = loaded(admin, "rak_ha")[0]
+    assert configured["title"] == "My first car"
+    entry = configured["entry_id"]
 
     duplicate = submit(admin, start(admin, "rak_ha"), data)
     assert duplicate["type"] == "abort" and duplicate["reason"] == "already_configured"
