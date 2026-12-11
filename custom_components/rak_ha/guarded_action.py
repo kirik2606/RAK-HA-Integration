@@ -12,14 +12,16 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.trace import trace_get
 
-from .const import DOMAIN, CONF_AUTONOMOUS_ALLOWED, CONF_SOURCE_ID
+from .const import (DOMAIN, CONF_AUTONOMOUS_ALLOWED, CONF_SOURCE_ID,
+                    PRIMARY_SOURCE_DOMAIN, source_domain)
 from .security_store import canonical_uuid
 from .commands import automatic_source_reason
 from .execution import ExecutionError, LimitDenied, vehicle_scope
 from .source_commands import resolve_command
 from .native_scenarios import native_id, native_entity, native_unit_matches, logical_spec
 from .scenarios import InvalidScenario, SCENARIO_ACTIONS, LEGACY_ACTIONS
-from .telemetry import Telemetry, TelemetryUnavailable
+from .telemetry import Telemetry, TelemetryUnavailable, source_observation_usable
+from .scenarios import conditions_met
 
 SERVICE = "execute_scenario"
 
@@ -79,7 +81,7 @@ def plain_native_config(config):
         return None
 
 
-def native_trigger_matches(trace, entity_id, spec, resolver):
+def native_trigger_matches(trace, entity_id, spec, resolver, *, rak_car=False):
     """Only HA's active trigger trace, never a caller-provided trigger flag.
 
     HA handles time, conditions and dwell. A forced automation.trigger has
@@ -104,6 +106,9 @@ def native_trigger_matches(trace, entity_id, spec, resolver):
             return False
         old, new = trigger["from_state"], trigger["to_state"]
         if old is None or new is None or old.entity_id != new.entity_id or old.entity_id != trigger["entity_id"]:
+            return False
+        if rak_car and not all(source_observation_usable(state, at=new.last_updated)
+                               for state in (old, new)):
             return False
         if kind == "transition":
             return (platform == "state" and old.state == ("on" if rule["from"] else "off")
@@ -206,7 +211,9 @@ def register_guarded_action(hass):
             if (spec["action"] != call.data["operation"]
                     or spec.get("action_params") != call.data.get("action_params")):
                 raise HomeAssistantError("RAK HA execution blocked: operation mismatch")
-            if not native_trigger_matches(trace_get(clear=False), entity_id, spec, resolver):
+            rak_car = source_domain(binding) == PRIMARY_SOURCE_DOMAIN
+            if not native_trigger_matches(trace_get(clear=False), entity_id, spec, resolver,
+                                          rak_car=rak_car):
                 raise HomeAssistantError("RAK HA execution blocked: native trigger required")
             generation = binding_generation(hass, entry.entry_id)
             expected_config = deepcopy(config)
@@ -229,6 +236,30 @@ def register_guarded_action(hass):
                             return "native_configuration_changed", None
                     except InvalidScenario:
                         return "native_configuration_changed", None
+                    if rak_car:
+                        # Native HA conditions can see cached values. Recheck the
+                        # current trigger and condition tree using usable local
+                        # observations before and after the durable reservation.
+                        fields = Telemetry(hass).snapshot(entry.entry_id)["fields"]
+                        rule = spec["trigger"]
+                        if rule["type"] in ("transition", "threshold"):
+                            row = fields.get(rule["field"], {})
+                            value = row.get("value")
+                            if row.get("quality") != "unverified":
+                                return "trigger_observation_unavailable", None
+                            if rule["type"] == "transition":
+                                matches = type(value) is bool and value == rule["to"]
+                            else:
+                                matches = (type(value) in (int, float) and
+                                    (value > rule["value"] if rule["direction"] == "above"
+                                     else value < rule["value"]))
+                            if not matches:
+                                return "trigger_observation_changed", None
+                        # Accept only checked local observations, without
+                        # upgrading their quality or claiming physical freshness.
+                        if not conditions_met(spec["conditions"], fields,
+                                              accepted_qualities=("unverified",)):
+                            return "condition_observation_unavailable", None
                     if spec["action"] == "notify":
                         if not hass.services.has_service("persistent_notification", "create"):
                             return "notification_unavailable", None

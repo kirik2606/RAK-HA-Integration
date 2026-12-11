@@ -1,7 +1,17 @@
 """Constants. Internal source identifier is needed for registry compatibility."""
 
 DOMAIN = "rak_ha"
-SOURCE_DOMAIN = "prizrak"
+SOURCE_DOMAIN = "prizrak"  # Legacy persisted bindings without a domain.
+PRIMARY_SOURCE_DOMAIN = "rak_car"
+SOURCE_DOMAINS = (PRIMARY_SOURCE_DOMAIN, SOURCE_DOMAIN)
+SOURCE_LABELS = {"rak_car": "RAK Car Integration", "prizrak": "Prizrak Monitoring"}
+CONF_SOURCE_DOMAIN = "source_domain"
+
+
+def source_domain(binding):
+    domain = binding.get(CONF_SOURCE_DOMAIN, SOURCE_DOMAIN)
+    return domain if domain in SOURCE_DOMAINS else None
+
 CONF_VEHICLE = "vehicle"
 CONF_DEVICE_ID = "device_id"
 CONF_SOURCE_ENTRY = "source_entry"

@@ -25,7 +25,7 @@ def main():
     assert manifest["domain"] == "rak_ha"
     assert catalog["name"] == manifest["name"]
     assert catalog["homeassistant"] == "2026.12.0"
-    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", manifest["version"])
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?", manifest["version"])
     if args.version is not None:
         assert manifest["version"] == args.version
     files = []

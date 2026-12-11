@@ -9,7 +9,7 @@ from .const import DOMAIN
 from .pairing import Pairing
 from .execution import ExecutionLedger, ExecutionError, MARKER as EXECUTION_MARKER
 from .scenario_ownership import ScenarioOwnership, OwnershipError, MARKER as SCENARIO_MARKER
-from .vehicles import binding_available
+from .vehicles import binding_available, source_conflict
 from .security_store import MARKER, SecurityStore, SecurityStorageError
 
 SECURITY_RUNTIME = "rak_ha.security_runtime"
@@ -30,7 +30,8 @@ def active_binding(hass, entry_id):
     return bool(entry and entry.domain == DOMAIN
                 and entry.state is ConfigEntryState.LOADED
                 and entry_id in hass.data.get(DOMAIN, {})
-                and binding_available(hass, entry.data))
+                and binding_available(hass, entry.data)
+                and not source_conflict(hass, entry.data))
 
 
 def binding_generation(hass, entry_id):

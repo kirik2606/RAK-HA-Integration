@@ -1,0 +1,88 @@
+"""Real HA registry and HTTPS with two disposable synthetic sources."""
+import hashlib
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from test_gateway import channel, b64
+
+def test_rak_car_source(admin, legacy_entry, legacy_label):
+    # Imported lazily to avoid the main script's circular module import.
+    from test_foundation import start, loaded, selection, submit, menu, ws_call, expect, OPTIONS, ENTRIES
+    assert start(admin, "rak_car")["type"] == "create_entry"
+    source_entry = loaded(admin, "rak_car")[0]["entry_id"]
+    flow = start(admin, "rak_ha")
+    choices = selection(flow)
+    assert len(choices) == 5
+    assert all(c["label"].endswith("RAK Car Integration") for c in choices[:3])
+    duplicate = next(c for c in choices if c["label"] == legacy_label + " · RAK Car Integration")
+    assert submit(admin, flow, {"vehicle": duplicate["value"], "external_url": ""})["reason"] == "already_configured"
+    choice = next(c for c in choices if c["label"] == "rak-only · RAK Car Integration")
+    assert submit(admin, start(admin, "rak_ha"),
+                  {"vehicle": choice["value"], "external_url": ""})["type"] == "create_entry"
+    for _ in range(60):
+        entries = [e for e in loaded(admin, "rak_ha") if e["entry_id"] != legacy_entry]
+        if entries:
+            entry = entries[0]["entry_id"]
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("RAK Car gateway entry did not load")
+    assert expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
+    assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]
+    form = menu(admin, entry, "pair")
+    qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
+    certificate = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]["production_certificate"]
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    def sign(fields):
+        value = json.dumps(fields, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        return b64(private.sign(value, ec.ECDSA(hashes.SHA256())))
+    url = qr["local_url"] + "/api/rak_ha/v2"
+    with channel(certificate, qr, url) as c:
+        begin = c.call("pair.begin", invitation_id=qr["invitation_id"],
+                       invitation=qr["invitation"], public_key=b64(public))["result"]
+        proof = c.call("pair.prove", invitation_id=qr["invitation_id"],
+                       signature=sign(["RAK-HA-pairing-lab-v1", qr["server_id"],
+                           qr["invitation_id"], begin["challenge"], begin["channel"],
+                           b64(hashlib.sha256(public).digest())]))["result"]
+    assert submit(admin, form, {"code": proof["code"]}, OPTIONS)["reason"] == "pairing_complete"
+    with channel(certificate, qr, url) as c:
+        client = proof["client_id"]
+        challenge = c.call("auth.challenge", client_id=client)["result"]
+        assert c.call("auth.prove", signature=sign(["RAK-HA-auth-lab-v1",
+            challenge["server_id"], client, challenge["connection_id"], challenge["nonce"]]))["ok"]
+        fields = c.call("vehicle.state")["result"]["fields"]
+        assert fields["battery_voltage"]["value"] == 13.1
+        assert fields["battery_voltage"]["quality"] == "unverified"
+        assert fields["battery_voltage"]["vehicle_measured_at"] is None
+        assert c.call("vehicle.subscribe", scope="state")["ok"]
+        entity = "sensor.rak_car_rak_only_battery_voltage"
+        stale = {"unit_of_measurement": "V", "quality": "stale", "last_known": True,
+                 "field_observed_at": (datetime.now(timezone.utc)-timedelta(seconds=150)).isoformat(),
+                 "vehicle_measured_at": None}
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": "13.1", "attributes": stale})
+        delta = c.call("vehicle.events")["result"]
+        assert delta["fields"]["battery_voltage"]["value"] is None
+        assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unavailable"
+        spec = {"name": "Synthetic RAK Car", "trigger": {"type": "time", "at": "08:00", "weekdays": [0]},
+                "conditions": {"field": "battery_voltage", "operator": "gt", "value": 12},
+                "action": "guard_on"}
+        created = c.call("scenario.create_dynamic", spec=spec)["result"]
+        assert created["enabled"] is False
+        assert c.call("scenario.get_dynamic", scenario_id=created["scenario_id"])["result"]["spec"] == spec
+        assert c.call("scenario.delete", scenario_id=created["scenario_id"], confirm=True)["ok"]
+        before = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+        assert c.call("command.check", action="start")["result"]["available"]
+        offer = c.call("command.prepare", action="start")["result"]["offer_id"]
+        assert c.call("command.execute", offer_id=offer, confirm=True)["result"]["status"] == "sent"
+        assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
+        after = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+        assert after == {**before, "rak-only:autolaunch_on": 1}
+    expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
+    assert not expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
+    assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]
+    expect("DELETE", ENTRIES + "/" + entry, 200, token=admin)
+    print("PASS: real HA dual-source selection, collision denial, HTTPS pairing, stale delta, one synthetic command and no fallback", flush=True)

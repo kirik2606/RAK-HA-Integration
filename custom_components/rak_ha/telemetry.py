@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from homeassistant.helpers import entity_registry as er
 
 from . import active_binding
-from .const import CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID, SOURCE_DOMAIN
+from .const import (CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID,
+                    SOURCE_DOMAIN, PRIMARY_SOURCE_DOMAIN, source_domain)
 
 
 class TelemetryUnavailable(Exception):
@@ -82,13 +83,16 @@ DISPLAY_UNIT_FALLBACK = {
 
 def resolve_entity(hass, binding, field):
     registry = er.async_get(hass)
-    unique_id = f"{SOURCE_DOMAIN}_{binding[CONF_SOURCE_ID]}_{field.suffix}"
-    entity_id = registry.async_get_entity_id(field.domain, SOURCE_DOMAIN, unique_id)
+    domain = source_domain(binding)
+    if domain is None:
+        return None
+    unique_id = f"{domain}_{binding[CONF_SOURCE_ID]}_{field.suffix}"
+    entity_id = registry.async_get_entity_id(field.domain, domain, unique_id)
     if entity_id is None:
         return None
     item = registry.async_get(entity_id)
     if (item is None or item.disabled_by is not None
-            or item.platform != SOURCE_DOMAIN or item.unique_id != unique_id
+            or item.platform != domain or item.unique_id != unique_id
             or item.device_id != binding[CONF_DEVICE_ID]
             or item.config_entry_id != binding[CONF_SOURCE_ENTRY]
             or item.domain != field.domain):
@@ -116,7 +120,28 @@ def normalized_number(raw, actual_unit, field):
     return number
 
 
-def project(state, field, *, display=False):
+def source_observation_usable(state, *, at=None):
+    """RAK Car rc.6 local observation metadata, never a physical measurement.
+
+    Missing, future, stale and pre-reconnect observations fail closed.
+    For Recorder pass the historical HA observation time, not wall clock.
+    """
+    if state is None:
+        return False
+    attrs = state.attributes
+    if attrs.get("quality") != "unverified" or attrs.get("last_known") is not False:
+        return False
+    try:
+        observed = datetime.fromisoformat(attrs["field_observed_at"])
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            return False
+        age = ((at or datetime.now(timezone.utc)) - observed).total_seconds()
+        return 0 <= age < 120
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
+def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
@@ -128,6 +153,13 @@ def project(state, field, *, display=False):
         return result
     if raw == "unknown":
         result["quality"] = "unknown"
+        return result
+    # RAK Car preserves stale values as HA states. The existing mobile wire
+    # has no stale quality: suppress them rather than advertise fresh values.
+    # Synthetic timestamps/serial are display-only and not field observations.
+    if (source == PRIMARY_SOURCE_DOMAIN
+            and field.suffix not in {"serial_no", "last_update", "last_device_exchange_time"}
+            and not source_observation_usable(state, at=state.last_updated if historical else None)):
         return result
     try:
         if field.domain == "binary_sensor":
@@ -151,7 +183,7 @@ def project(state, field, *, display=False):
                 value = raw
         else:
             actual_unit = state.attributes.get("unit_of_measurement")
-            if (display and actual_unit is None
+            if (source == SOURCE_DOMAIN and display and actual_unit is None
                     and ALL_FIELDS.get(field.suffix) == field
                     and field.suffix in DISPLAY_UNIT_FALLBACK):
                 actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
@@ -177,7 +209,7 @@ class Telemetry:
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display)
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data))
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None
