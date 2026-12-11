@@ -66,7 +66,23 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert extended["sensor_catalog_version"] == 1
         assert extended["fields"] == fields
         extras = {r["id"]: r for r in extended["sensors"]}
-        assert set(extras) == {"future_metric", "heater_state", "gps_satellites", "battery_percent_new", "sim2_balance"}
+        custom = "custom_" + "a" * 32
+        assert set(extras) == {"future_metric", "heater_state", "gps_satellites", "battery_percent_new", "sim2_balance", custom}, set(extras)
+        assert extras[custom]["value"] == 25
+        assert extras[custom]["unit"] == "L"
+        assert extras[custom]["name"] == "Free fuel capacity"
+        assert extras[custom]["quality"] == "unverified"
+        assert custom not in fields
+        assert "custom_" + "b" * 32 not in extras
+        custom_path = "/api/states/sensor.rak_custom_" + "a" * 32
+        custom_state = expect("GET", custom_path, 200, token=admin)
+        assert datetime.fromisoformat(extras[custom]["ha_observed_at"]) == datetime.fromisoformat(custom_state["last_updated"])
+        expect("POST", custom_path, 200, token=admin, body={"state": "20", "attributes": {"unit_of_measurement": "L"}})
+        assert next(row for row in c.call("vehicle.state_extended")["result"]["sensors"] if row["id"] == custom)["value"] == 20
+        expect("POST", custom_path, 200, token=admin, body={"state": "unavailable", "attributes": {"unit_of_measurement": "L"}})
+        unavailable = next(row for row in c.call("vehicle.state_extended")["result"]["sensors"] if row["id"] == custom)
+        assert unavailable["value"] is None and unavailable["quality"] == "unavailable"
+        expect("POST", custom_path, 200, token=admin, body={"state": "25", "attributes": {"unit_of_measurement": "L"}})
         assert extras["future_metric"]["value"] == 42
         extra_state = expect("GET", "/api/states/sensor.rak_car_rak_only_future_metric", 200, token=admin)
         assert datetime.fromisoformat(extras["future_metric"]["ha_observed_at"]) == datetime.fromisoformat(extra_state["attributes"]["field_observed_at"])
