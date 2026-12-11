@@ -139,6 +139,27 @@ class Sources(TestCase):
         self.assertEqual(result["ha_observed_at"], metadata.last_updated.isoformat())
         self.assertEqual(result["value"], "synthetic")
 
+    def test_extended_last_known_is_not_live_evidence(self):
+        field = FIELDS["speed"]
+        for state in (self.state("12", seconds=121), self.state("12", quality="stale", last_known=True)):
+            strict = project(state, field, display=True, source="rak_car")
+            extended = project(state, field, display=True, source="rak_car", include_last_known=True)
+            self.assertIsNone(strict["value"])
+            self.assertNotIn("last_known_value", strict)
+            self.assertIsNone(extended["value"])
+            self.assertEqual(extended["quality"], "unavailable")
+            self.assertEqual(extended["last_known_value"], 12)
+            self.assertEqual(automatic_motion_reason({"fields":{"speed": extended}}), "motion_unknown")
+        fresh = project(self.state("12", seconds=119), field, display=True, source="rak_car", include_last_known=True)
+        self.assertEqual(fresh["value"], 12)
+        self.assertNotIn("last_known_value", fresh)
+        for state in (self.state("12", field_observed_at=None), self.state("12", seconds=-5),
+                      self.state("12", last_known=True), self.state("unknown", seconds=150),
+                      self.state("12", seconds=150, unit_of_measurement="V")):
+            reading = project(state, field, display=True, source="rak_car", include_last_known=True)
+            self.assertIsNone(reading["value"])
+            self.assertNotIn("last_known_value", reading)
+
     def test_quality_and_units(self):
         field = FIELDS["speed"]
         state = self.state()

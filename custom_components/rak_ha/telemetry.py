@@ -168,7 +168,7 @@ def source_observation_usable(state, *, at=None):
     return 0 <= (reference - observed).total_seconds() < MAX_SOURCE_AGE_SECONDS
 
 
-def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False):
+def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False, include_last_known=False):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
@@ -192,8 +192,19 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     # RAK Car preserves stale values as HA states. The existing mobile wire
     # has no stale quality: suppress them rather than advertise fresh values.
     # Synthetic timestamps/serial are display-only and not field observations.
+    stale_display = False
     if field_observation and not source_observation_usable(state, at=reference):
-        return result
+        # Only the extended display response may carry a separate last-known
+        # value. Never promote it to the live value or change the strict path.
+        attrs = state.attributes
+        observed = source_observed_at(state, at=reference)
+        stale_display = (include_last_known and display and not historical
+                         and observed is not None
+                         and ((attrs.get("quality") == "stale" and attrs.get("last_known") is True)
+                              or (attrs.get("quality") == "unverified" and attrs.get("last_known") is False
+                                  and (reference - observed).total_seconds() >= MAX_SOURCE_AGE_SECONDS)))
+        if not stale_display:
+            return result
     try:
         if field.domain == "binary_sensor":
             if raw not in ("on", "off"):
@@ -224,6 +235,9 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     except (ValueError, TypeError, OverflowError):
         result["quality"] = "invalid"
         return result
+    if stale_display:
+        result["last_known_value"] = value
+        return result
     result["value"] = value
     # The source may merge stale fields or map absent binary values to off.
     result["quality"] = "unverified"
@@ -236,7 +250,7 @@ class Telemetry:
 
     def extended_snapshot(self, entry_id, *, location_allowed=False):
         from .sensor_catalog import read_catalog, VERSION
-        result = self.snapshot(entry_id, display=True)
+        result = self.snapshot(entry_id, display=True, include_last_known=True)
         entry = self.hass.config_entries.async_get_entry(entry_id)
         result["sensor_catalog_version"] = VERSION
         result["sensors"] = read_catalog(self.hass, entry.data, location=location_allowed)
@@ -244,7 +258,7 @@ class Telemetry:
             raise TelemetryUnavailable
         return result
 
-    def snapshot(self, entry_id, *, location=False, display=False):
+    def snapshot(self, entry_id, *, location=False, display=False, include_last_known=False):
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -252,7 +266,7 @@ class Telemetry:
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data))
+            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None

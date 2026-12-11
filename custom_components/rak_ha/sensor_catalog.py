@@ -90,9 +90,10 @@ def read_catalog(hass, binding, *, location=False):
         state = hass.states.get(entity_id)
         # Text is a bounded provider status from a declared sensor, not HA
         # attributes. Canonical number units are declared, not invented.
-        reading = project(state, field, display=True, source=PRIMARY_SOURCE_DOMAIN)
+        reading = project(state, field, display=True, source=PRIMARY_SOURCE_DOMAIN, include_last_known=True)
         if state is not None and field.kind == "text" and state.attributes.get("unit_of_measurement") is not None:
             reading = {**reading, "value": None, "quality": "invalid"}
+            reading.pop("last_known_value", None)
         row = {"id": key, "name": name, "kind": field.kind, "category": "other", **reading}
         size += len(json.dumps(row, ensure_ascii=True).encode("ascii")) + 2
         if size > MAX_CATALOG_BYTES:

@@ -108,6 +108,10 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         extras = {r["id"]: r for r in c.call("vehicle.state_extended")["result"]["sensors"]}
         assert extras["future_metric"]["quality"] == "unavailable"
         assert extras["future_metric"]["value"] is None
+        assert extras["future_metric"]["last_known_value"] == 42
+        display_battery = c.call("vehicle.state_extended")["result"]["fields"]["battery_voltage"]
+        assert display_battery["value"] is None and display_battery["quality"] == "unavailable"
+        assert display_battery["last_known_value"] == 13.1
         delta = c.call("vehicle.events")["result"]
         assert delta["fields"]["battery_voltage"]["value"] is None
         assert delta["fields"]["battery_voltage"]["ha_observed_at"] == stale["field_observed_at"]
