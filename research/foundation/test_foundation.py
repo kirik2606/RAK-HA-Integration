@@ -205,7 +205,10 @@ def test_native_pairing_ui(admin, ordinary, entry):
     form = menu(admin, entry, "pair")
     assert form["step_id"] == "confirm"
     fields = {f["name"]: f for f in form["data_schema"]}
-    qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
+    qr_text = fields["qr"]["selector"]["qr_code"]["data"]
+    assert form["description_placeholders"]["invitation_text"] == qr_text
+    assert "invitation_text" not in fields
+    qr = json.loads(qr_text)
     expect("GET", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary)
     expect("POST", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary,
            body={"code": "000000"})

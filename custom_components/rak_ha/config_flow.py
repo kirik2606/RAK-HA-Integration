@@ -16,7 +16,7 @@ from .recovery import RecoveryError
 from .pairing import PairingError
 from .native_management import ensure_management
 from .scenario_ownership import OwnershipError
-from .qr_form import invitation_schema
+from .qr_form import invitation_schema, invitation_text
 from .security_store import PERMISSIONS, SecurityStorageError
 
 from .addresses import valid_address
@@ -303,6 +303,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                 return self.async_abort(reason="pairing_complete")
         return self.async_show_form(
             step_id="confirm", errors=errors,
+            description_placeholders={"invitation_text": invitation_text(invitation)},
             data_schema=invitation_schema(invitation).extend({
                 probatio.Required("code"): selector.TextSelector(),
             }),

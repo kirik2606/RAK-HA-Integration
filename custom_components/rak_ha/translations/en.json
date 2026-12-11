@@ -43,7 +43,7 @@
       },
       "confirm": {
         "title": "Confirm phone",
-        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later. With HTTP, use only a trusted LAN: the QR and browser session themselves are not encrypted.",
+        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later. With HTTP, use only a trusted LAN: the QR and browser session themselves are not encrypted.\n\nTo copy the invitation instead of scanning the QR code, select and copy the entire text below. Do not share it with untrusted people.\n\n```\n{invitation_text}\n```",
         "data": {
           "qr": "QR code",
           "code": "Confirmation code"
