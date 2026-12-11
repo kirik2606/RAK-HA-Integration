@@ -57,6 +57,21 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert fields["battery_voltage"]["value"] == 13.1
         assert fields["battery_voltage"]["quality"] == "unverified"
         assert fields["battery_voltage"]["vehicle_measured_at"] is None
+        assert c.call("capabilities")["result"]["sensor_catalog_version"] == 1
+        extended = c.call("vehicle.state_extended")["result"]
+        assert extended["sensor_catalog_version"] == 1
+        assert extended["fields"] == fields
+        extras = {r["id"]: r for r in extended["sensors"]}
+        assert set(extras) == {"future_metric", "heater_state", "gps_satellites", "battery_percent_new", "sim2_balance"}
+        assert extras["future_metric"]["value"] == 42
+        assert extras["heater_state"]["value"] == "Off"
+        assert extras["battery_percent_new"]["unit"] == "%"
+        assert extras["sim2_balance"]["value"] == -12.5
+        assert all(r["category"] == "other" and r["vehicle_measured_at"] is None for r in extras.values())
+        assert "synthetic-never-export" not in json.dumps(extended)
+        assert not c.call("vehicle.history", field="future_metric",
+                          start=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat(),
+                          end=datetime.now(timezone.utc).isoformat())["ok"]
         assert c.call("vehicle.subscribe", scope="state")["ok"]
         entity = "sensor.rak_car_rak_only_battery_voltage"
         stale = {"unit_of_measurement": "V", "quality": "stale", "last_known": True,
@@ -64,6 +79,11 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
                  "vehicle_measured_at": None}
         expect("POST", "/api/states/" + entity, 200, token=admin,
                body={"state": "13.1", "attributes": stale})
+        expect("POST", "/api/states/sensor.rak_car_rak_only_future_metric", 200, token=admin,
+               body={"state": "42", "attributes": {k:v for k,v in stale.items() if k != "unit_of_measurement"}})
+        extras = {r["id"]: r for r in c.call("vehicle.state_extended")["result"]["sensors"]}
+        assert extras["future_metric"]["quality"] == "unavailable"
+        assert extras["future_metric"]["value"] is None
         delta = c.call("vehicle.events")["result"]
         assert delta["fields"]["battery_voltage"]["value"] is None
         assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unavailable"

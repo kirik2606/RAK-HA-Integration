@@ -37,6 +37,7 @@
 | auth.prove | signature | Proof |
 | capabilities | — | Сессия |
 | vehicle.state | — | vehicle.read |
+| vehicle.state_extended | — | vehicle.read (только HTTPS v2; дополнительные геополя требуют vehicle.location) |
 | vehicle.location | — | vehicle.location |
 | vehicle.history | field, start, end | vehicle.history; для location дополнительно vehicle.location |
 | vehicle.subscribe | scope (state/location) | vehicle.events и право соответствующего чтения |

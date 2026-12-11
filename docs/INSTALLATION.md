@@ -1,6 +1,6 @@
 # Установка и обновление
 
-Целевая среда — HA 2026.12.0. Стабильная версия 2.0.0; 2.0.1rc1 — кандидат, доступный только после публикации [Pre-release](https://github.com/kirik2606/RAK-HA-Integration/releases). Существующий Android с HTTPS API v2 не требует изменения формата подключения; фактическая совместимость APK проверяется отдельно.
+Целевая среда — HA 2026.12.0. Стабильная версия 2.0.0; 2.0.1rc2 — кандидат, доступный только после публикации [Pre-release](https://github.com/kirik2606/RAK-HA-Integration/releases). Существующий Android с HTTPS API v2 не требует изменения формата подключения; фактическая совместимость APK проверяется отдельно.
 
 1. Сделайте резервную копию HA, включая registry, Recorder, автоматизации и настройки RAK HA. Для новой установки рекомендуем [RAK Car Integration](https://github.com/kirik2606/RAK-Car-Integration) (контракт 1.0.0-rc.6); если она не подходит, используйте [Prizrak Monitoring](https://github.com/dsultanr/prizrak-ha-integration).
 2. В Marketplace добавьте пользовательский репозиторий https://github.com/kirik2606/RAK-HA-Integration как интеграцию. Для проверки RC включите Pre-release у устройства RAK HA (при необходимости сначала включите сущность переключателя). При необходимости перезапустите HA вручную через штатный UI.

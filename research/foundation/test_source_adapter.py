@@ -9,8 +9,27 @@ from custom_components.rak_ha.telemetry import FIELDS, Field, project, resolve_e
 from custom_components.rak_ha.vehicles import Binding, binding_available
 from custom_components.rak_ha.commands import automatic_motion_reason
 from custom_components.rak_ha.guarded_action import native_trigger_matches
+from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, MAX_SENSORS
 
 class Sources(TestCase):
+    def test_catalog_declared_types_and_location(self):
+        def row(path, kind="number"):
+            return ("Sensor", path, kind, "mdi:gauge", True)
+        declared = {"future_metric": row("future_metric"),
+                    "new_gps": row("geo_ext.gnss_sat_gps"),
+                    "secret": row("secret", "text"),
+                    "speed": row("speed"),
+                    "bad": row("bad", "unsupported"),
+                    "bad_key!": row("bad"),
+                    "unknown_unit": row("unknown_unit", "percent"),
+                    "future_ev": row("ev_battery_level_Kwhr")}
+        allowed = definitions(declared, {}, location=False)
+        self.assertEqual(set(allowed), {"future_metric", "unknown_unit", "future_ev"})
+        self.assertEqual(allowed["unknown_unit"][1].unit, "%")
+        self.assertIn("new_gps", definitions(declared, {}, location=True))
+        self.assertEqual(read_catalog(None, {}), [])
+        self.assertEqual(MAX_SENSORS, 96)
+
     def test_exact_registry_binding(self):
         for domain in ("prizrak", "rak_car"):
             binding = Binding("device", "entry", "42", domain)

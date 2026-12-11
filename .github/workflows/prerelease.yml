@@ -1,15 +1,15 @@
-name: Publish RAK HA 2.0.1rc1 candidate
+name: Publish RAK HA 2.0.1rc2 candidate
 on:
   push:
-    branches: ['rc/2.0.1rc1']
+    branches: ['rc/2.0.1rc2']
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: rak-ha-rc-2-0-1-rc1
+  group: rak-ha-rc-2-0-1-rc2
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/rc/2.0.1rc1'
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/rc/2.0.1rc2'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -24,10 +24,10 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 110); do
-            test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc1" --jq .object.sha)" = "$EXPECTED_SHA"
+            test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc2" --jq .object.sha)" = "$EXPECTED_SHA"
             ready=true
             for workflow in foundation.yml android-compatibility.yml validate.yml; do
-              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
+              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc2&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
               case "$result" in
                 success) ;;
                 "") ready=false ;;
@@ -55,10 +55,10 @@ jobs:
       - name: Verify and package exact RC
         run: |
           python research/release/check_wire.py
-          python research/release/check_package.py --version 2.0.1rc1 --output "$RUNNER_TEMP/rak_ha-2.0.1rc1.zip"
+          python research/release/check_package.py --version 2.0.1rc2 --output "$RUNNER_TEMP/rak_ha-2.0.1rc2.zip"
           cd "$RUNNER_TEMP"
-          sha256sum rak_ha-2.0.1rc1.zip > rak_ha-2.0.1rc1.zip.sha256
-          sha256sum --check rak_ha-2.0.1rc1.zip.sha256
+          sha256sum rak_ha-2.0.1rc2.zip > rak_ha-2.0.1rc2.zip.sha256
+          sha256sum --check rak_ha-2.0.1rc2.zip.sha256
       - name: Publish pre-release once, not latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,16 +67,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc1" --jq .object.sha)" = "$EXPECTED_SHA"
+          test "$(gh api "repos/$REPO/git/ref/heads/rc/2.0.1rc2" --jq .object.sha)" = "$EXPECTED_SHA"
           for workflow in foundation.yml android-compatibility.yml validate.yml; do
-            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
+            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=rc%2F2.0.1rc2&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
           done
-          if gh release view v2.0.1rc1 --repo "$REPO" >/dev/null 2>&1; then
+          if gh release view v2.0.1rc2 --repo "$REPO" >/dev/null 2>&1; then
             echo "RC already published; refusing modification"; exit 0
           fi
-          if git ls-remote --exit-code --tags origin refs/tags/v2.0.1rc1 >/dev/null; then
+          if git ls-remote --exit-code --tags origin refs/tags/v2.0.1rc2 >/dev/null; then
             echo "RC tag already exists; refusing reuse"; exit 1
           else
             test "$?" -eq 2
           fi
-          gh release create v2.0.1rc1 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.1rc1" --notes-file docs/RELEASE_2.0.1rc1.md --prerelease --latest=false "$RUNNER_TEMP/rak_ha-2.0.1rc1.zip" "$RUNNER_TEMP/rak_ha-2.0.1rc1.zip.sha256"
+          gh release create v2.0.1rc2 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.1rc2" --notes-file docs/RELEASE_2.0.1rc2.md --prerelease --latest=false "$RUNNER_TEMP/rak_ha-2.0.1rc2.zip" "$RUNNER_TEMP/rak_ha-2.0.1rc2.zip.sha256"

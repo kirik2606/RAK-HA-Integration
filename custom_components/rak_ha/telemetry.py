@@ -201,6 +201,16 @@ class Telemetry:
     def __init__(self, hass):
         self.hass = hass
 
+    def extended_snapshot(self, entry_id, *, location_allowed=False):
+        from .sensor_catalog import read_catalog, VERSION
+        result = self.snapshot(entry_id, display=True)
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        result["sensor_catalog_version"] = VERSION
+        result["sensors"] = read_catalog(self.hass, entry.data, location=location_allowed)
+        if not active_binding(self.hass, entry_id):
+            raise TelemetryUnavailable
+        return result
+
     def snapshot(self, entry_id, *, location=False, display=False):
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
