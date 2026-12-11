@@ -1,0 +1,166 @@
+name: Pinned Android 5.2.4 client against Integration 2.0.2
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: bf4955654b43c7b097212c4ff9c46c25fd6ce7c6
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Add custom sensor assertions to the disposable test probe only
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("app/src/androidTest/java/ru/rak/ha/RakCarReadProbe.java")
+          source = path.read_text()
+          anchor = '            JSONObject summary=RakTelemetrySummary.of(caps,fields,new JSONObject(),reply);'
+          assert source.count(anchor) == 1
+          checks = '''
+                      require(RakSensorCatalog.parse(reply).stream().anyMatch(x->x.id.equals("sensor.rak_extra_custom_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")&&x.unit.equals("L")&&Double.parseDouble(x.value)==25),"custom calculated sensor decoded");
+                      require(RakSensorCatalog.parse(reply).stream().noneMatch(x->x.id.equals("sensor.rak_extra_custom_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),"foreign custom sensor isolated");
+          '''
+          source = source.replace(anchor, checks + anchor)
+          anchor = '                require(cloud.slotValue(extra,false).startsWith("42")&&"Off".equals(cloud.slotValue(text,true)),"typed extra formatting");'
+          assert source.count(anchor) == 1
+          source = source.replace(anchor, anchor + '\n                require(cloud.slotOptions().contains("sensor.rak_extra_custom_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")&&cloud.slotValue("sensor.rak_extra_custom_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",false).startsWith("25"),"custom sensor selectable in dashboard");')
+          path.write_text(source)
+          PY
+      - name: Build unsigned disposable Android probes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "bf4955654b43c7b097212c4ff9c46c25fd6ce7c6"
+          bash tests/prepare_android_route_fixture.sh
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          fi
+          bash tests/gradle_ci.sh :app:assembleDebug :app:assembleDebugAndroidTest
+          debug="$RUNNER_TEMP/rak-build/debug"
+          mkdir -p "$debug"
+          cp app/build/outputs/apk/debug/app-debug.apk "$debug/app-debug.apk"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$debug/app-debug-androidTest.apk"
+          cp "$RUNNER_TEMP/rak-route/leaf.pem" "$RUNNER_TEMP/rak-route/leaf.key" "$RUNNER_TEMP/rak-route/ca.pem" "$debug/"
+          git rev-parse HEAD > "$debug/source-sha"
+          (cd "$debug"; sha256sum app-debug.apk app-debug-androidTest.apk leaf.pem leaf.key ca.pem source-sha > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rak-debug-fixture-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+  emulator:
+    # Integration checks use debug/test APKs and no release secrets.
+    needs: build
+    name: android-api-v2 (API ${{ matrix.api }}, Integration 2.0.2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RAK_SERVER_VERSION: 2.0.2
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35, 36, '37.0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: bf4955654b43c7b097212c4ff9c46c25fd6ce7c6
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA-Integration
+          ref: ${{ github.sha }}
+          path: isolated-integration
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rak-debug-fixture-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug
+      - name: Verify and stage same-run debug APKs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rak-build/debug"
+          sha256sum --check SHA256SUMS
+          test "$(cat source-sha)" = "bf4955654b43c7b097212c4ff9c46c25fd6ce7c6"
+          test "$(git -C "$GITHUB_WORKSPACE/isolated-integration" rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$GITHUB_WORKSPACE/app/build/outputs/apk/debug" "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug" "$RUNNER_TEMP/rak-route"
+          cp app-debug.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/"
+          cp app-debug-androidTest.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug/"
+          cp leaf.pem leaf.key ca.pem "$RUNNER_TEMP/rak-route/"
+          chmod 600 "$RUNNER_TEMP/rak-route/leaf.key"
+      - name: Adapt only the expected version in the isolated Android test runner
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("isolated-integration/custom_components/rak_ha/manifest.json").read_text())
+          assert manifest["version"] == "2.0.2"
+          path = Path("tests/test_rak_api_android.py")
+          source = path.read_text()
+          old = 'assert server == "2.0.1"'
+          assert source.count(old) == 1
+          path.write_text(source.replace(old, 'assert server == "2.0.2"'))
+          PY
+      - name: Install host test dependencies
+        run: python -m pip install -r isolated-integration/research/lab/requirements.txt cryptography==46.0.3
+      - name: Enable KVM for disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Stage isolated HA 2026.12.0 and synthetic source
+        run: |
+          set -eu
+          config_dir="$(mktemp -d)"
+          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 127.0.0.2\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf '[]\n' > "$config_dir/automations.yaml"
+          mkdir -p "$config_dir/custom_components"
+          cp -R isolated-integration/custom_components/rak_ha "$config_dir/custom_components/"
+          cp -R isolated-integration/research/foundation/fixture "$config_dir/custom_components/prizrak"
+          cp -R isolated-integration/research/foundation/rak_car_fixture "$config_dir/custom_components/rak_car"
+          # Overlay only the disposable synthetic source, never the pinned RAK HA Integration.
+          cp tests/android_synthetic_button.py "$config_dir/custom_components/prizrak/button.py"
+          cp tests/synthetic_press_log.py "$config_dir/custom_components/prizrak/synthetic_press_log.py"
+          touch "$config_dir/rak-synthetic-presses.log"
+          echo "RAK_SYNTHETIC_PRESS_LOG=$config_dir/rak-synthetic-presses.log" >> "$GITHUB_ENV"
+          echo "RAK_HA_CONFIG_DIR=$config_dir" >> "$GITHUB_ENV"
+          docker pull ghcr.io/home-assistant/home-assistant:2026.12.0
+      - name: Prepare pinned SDK tools and system image (retry downloads)
+        run: bash tests/prepare_android_emulator.sh "${{ matrix.api }}" "${{ matrix.api == 29 && 'default' || 'google_apis' }}"
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          arch: x86_64
+          disable-animations: true
+          cores: ${{ matrix.api == '37.0' && 4 || 2 }}
+          ram-size: ${{ matrix.api == '37.0' && '4096M' || '3072M' }}
+          heap-size: 512M
+          disk-size: 8G
+          profile: pixel_2
+          emulator-boot-timeout: ${{ matrix.api == '37.0' && 900 || 600 }}
+          emulator-options: -no-window -gpu software -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: |
+            bash tests/check_emulator_ready.sh "${{ matrix.api }}"
+            bash tests/run_android_api_ci.sh
+      - name: Remove isolated container
+        if: always()
+        run: docker rm -f -v rak-ha-foundation-lab || true
+
