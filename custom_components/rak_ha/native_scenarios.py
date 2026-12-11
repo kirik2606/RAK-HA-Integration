@@ -12,6 +12,7 @@ from .scenarios import (InvalidScenario, validate_scenario, validate_notificatio
                         SCENARIO_ACTIONS, NUMERIC_FIELDS, BINARY_FIELDS)
 from .security_store import canonical_uuid
 from .telemetry import FIELDS, DISPLAY_UNIT_FALLBACK, resolve_entity
+from .const import PRIMARY_SOURCE_DOMAIN, source_domain
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 ACTION = "rak_ha.execute_scenario"
@@ -46,7 +47,9 @@ def native_entity(hass, binding, key):
         raise InvalidScenario("Unsupported field")
     entity_id = resolve_entity(hass, binding, field)
     state = hass.states.get(entity_id) if entity_id else None
-    if not native_unit_matches(state, key):
+    if (not native_unit_matches(state, key)
+            or (source_domain(binding) == PRIMARY_SOURCE_DOMAIN
+                and state.attributes.get("unit_of_measurement") != field.unit)):
         raise InvalidScenario("Entity or unit unavailable")
     return entity_id
 

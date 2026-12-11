@@ -83,6 +83,32 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.call("capabilities"))["ok"])
         self.assertFalse((await self.login(client))["ok"])
 
+    async def test_extended_catalog_requires_read_and_separate_location(self):
+        from unittest.mock import Mock
+        qr = await self.pairing.issue("car-a", "https://192.168.0.2:8443",
+                                      permissions=["vehicle.read", "vehicle.location"])
+        await self.connect(qr)
+        self.protocol.telemetry = Mock()
+        self.protocol.telemetry.extended_snapshot.return_value = {"fields": {}, "sensors": [], "sensor_catalog_version": 1}
+        self.assertFalse((await self.call("vehicle.state_extended"))["ok"])
+        self.protocol.telemetry.extended_snapshot.assert_not_called()
+        begin = (await self.call("pair.begin", invitation_id=qr["invitation_id"],
+                                invitation=qr["invitation"], public_key=b64(self.public)))["result"]
+        channel = base64.urlsafe_b64decode(begin["channel"] + "=" * (-len(begin["channel"]) % 4))
+        sig = self.sign(proof_message(qr["server_id"], qr["invitation_id"], begin["challenge"],
+                                      channel, self.public))
+        proof = (await self.call("pair.prove", invitation_id=qr["invitation_id"], signature=sig))["result"]
+        client = proof["client_id"]
+        await self.pairing.approve(qr["invitation_id"], "car-a", proof["code"])
+        self.assertTrue((await self.login(client))["ok"])
+        self.assertTrue((await self.call("vehicle.state_extended"))["ok"])
+        self.protocol.telemetry.extended_snapshot.assert_called_with("car-a", location_allowed=True)
+        await self.store.async_change_permissions(client, "car-a", ["vehicle.read"])
+        self.assertTrue((await self.call("vehicle.state_extended"))["ok"])
+        self.protocol.telemetry.extended_snapshot.assert_called_with("car-a", location_allowed=False)
+        await self.store.async_change_permissions(client, "car-a", ["vehicle.location"])
+        self.assertFalse((await self.call("vehicle.state_extended"))["ok"])
+
     async def test_unknown_operation_closes(self):
         qr = await self.pairing.issue("car-a", "https://192.168.0.2:8443")
         await self.connect(qr)
