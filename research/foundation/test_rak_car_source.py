@@ -31,6 +31,10 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         raise AssertionError("RAK Car gateway entry did not load")
     assert expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
     assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]
+    # A refused alternative source cannot disturb the existing legacy gateway.
+    assert len(loaded(admin, "rak_ha")) == 2
+    assert submit(admin, start(admin, "rak_ha"),
+                  {"vehicle": duplicate["value"], "external_url": ""})["reason"] == "already_configured"
     form = menu(admin, entry, "pair")
     qr = json.loads(next(f for f in form["data_schema"] if f["name"] == "qr")["selector"]["qr_code"]["data"])
     certificate = ws_call(admin, type="rak_ha_foundation_lab/certificate")["result"]["production_certificate"]
@@ -64,6 +68,8 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         extras = {r["id"]: r for r in extended["sensors"]}
         assert set(extras) == {"future_metric", "heater_state", "gps_satellites", "battery_percent_new", "sim2_balance"}
         assert extras["future_metric"]["value"] == 42
+        extra_state = expect("GET", "/api/states/sensor.rak_car_rak_only_future_metric", 200, token=admin)
+        assert datetime.fromisoformat(extras["future_metric"]["ha_observed_at"]) == datetime.fromisoformat(extra_state["attributes"]["field_observed_at"])
         assert extras["heater_state"]["value"] == "Off"
         assert extras["battery_percent_new"]["unit"] == "%"
         assert extras["sim2_balance"]["value"] == -12.5
@@ -72,8 +78,26 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert not c.call("vehicle.history", field="future_metric",
                           start=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat(),
                           end=datetime.now(timezone.utc).isoformat())["ok"]
-        assert c.call("vehicle.subscribe", scope="state")["ok"]
         entity = "sensor.rak_car_rak_only_battery_voltage"
+        ha_state = expect("GET", "/api/states/" + entity, 200, token=admin)
+        receipt = ha_state["attributes"]["field_observed_at"]
+        assert datetime.fromisoformat(fields["battery_voltage"]["ha_observed_at"]) == datetime.fromisoformat(receipt)
+        assert c.call("vehicle.subscribe", scope="state")["ok"]
+        # Updating unrelated HA attributes must not fabricate a new receipt
+        # or a mobile event that could falsely confirm a command.
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": "13.1", "attributes": {**ha_state["attributes"], "synthetic_label": "changed"}})
+        assert c.call("vehicle.events")["result"]["kind"] == "idle"
+        unchanged = c.call("vehicle.state")["result"]["fields"]["battery_voltage"]
+        assert unchanged == fields["battery_voltage"]
+        # A new receipt with the same value is a real observation.
+        newer = datetime.now(timezone.utc).isoformat()
+        expect("POST", "/api/states/" + entity, 200, token=admin,
+               body={"state": "13.1", "attributes": {**ha_state["attributes"], "field_observed_at": newer}})
+        receipt_delta = c.call("vehicle.events")["result"]
+        assert receipt_delta["kind"] == "delta"
+        assert receipt_delta["fields"]["battery_voltage"]["ha_observed_at"] == newer
+        assert receipt_delta["fields"]["battery_voltage"]["value"] == 13.1
         stale = {"unit_of_measurement": "V", "quality": "stale", "last_known": True,
                  "field_observed_at": (datetime.now(timezone.utc)-timedelta(seconds=150)).isoformat(),
                  "vehicle_measured_at": None}
@@ -86,6 +110,7 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert extras["future_metric"]["value"] is None
         delta = c.call("vehicle.events")["result"]
         assert delta["fields"]["battery_voltage"]["value"] is None
+        assert delta["fields"]["battery_voltage"]["ha_observed_at"] == stale["field_observed_at"]
         assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unavailable"
         spec = {"name": "Synthetic RAK Car", "trigger": {"type": "time", "at": "08:00", "weekdays": [0]},
                 "conditions": {"field": "battery_voltage", "operator": "gt", "value": 12},

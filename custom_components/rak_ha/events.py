@@ -89,7 +89,9 @@ class Subscription:
                 # Validate registry even on a timeout, without exposing names.
                 if self._mapping() != self.mapping:
                     raise TelemetryUnavailable("Registry changed; subscribe again")
-                if self.dirty.is_set():
+                # Expiry of source freshness is itself a projection change,
+                # even if HA has not yet published a new state event.
+                if self.dirty.is_set() or monotonic() >= deadline:
                     self.dirty.clear()
                     current = self._snapshot()
                     delta = {key: value for key, value in current["fields"].items()

@@ -120,8 +120,38 @@ def normalized_number(raw, actual_unit, field):
     return number
 
 
+# These source-generated/identity values are display metadata, not
+# per-field observations of the vehicle. Keep their HA timestamp semantics.
+DISPLAY_METADATA = frozenset({"serial_no", "last_update", "last_device_exchange_time"})
+MAX_SOURCE_AGE_SECONDS = 120
+
+
+def source_observed_at(state, *, at=None):
+    """Validated local receipt instant, not physical measurement time.
+
+    Reject future observations even relative to the HA state carrying them.
+    Historical reads and trigger traces pass their own reference instant.
+    The receipt can be retained as metadata for a stale/unavailable value.
+    """
+    if state is None:
+        return None
+    raw = state.attributes.get("field_observed_at")
+    if not isinstance(raw, str) or not 0 < len(raw) <= 64:
+        return None
+    try:
+        observed = datetime.fromisoformat(raw)
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            return None
+        reference = at if at is not None else datetime.now(timezone.utc)
+        if observed > state.last_updated or observed > reference:
+            return None
+        return observed.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def source_observation_usable(state, *, at=None):
-    """RAK Car rc.6 local observation metadata, never a physical measurement.
+    """RAK Car local observation metadata, never a physical measurement.
 
     Missing, future, stale and pre-reconnect observations fail closed.
     For Recorder pass the historical HA observation time, not wall clock.
@@ -131,14 +161,11 @@ def source_observation_usable(state, *, at=None):
     attrs = state.attributes
     if attrs.get("quality") != "unverified" or attrs.get("last_known") is not False:
         return False
-    try:
-        observed = datetime.fromisoformat(attrs["field_observed_at"])
-        if observed.tzinfo is None or observed.utcoffset() is None:
-            return False
-        age = ((at or datetime.now(timezone.utc)) - observed).total_seconds()
-        return 0 <= age < 120
-    except (ValueError, KeyError, TypeError, OverflowError):
+    reference = at if at is not None else datetime.now(timezone.utc)
+    observed = source_observed_at(state, at=reference)
+    if observed is None:
         return False
+    return 0 <= (reference - observed).total_seconds() < MAX_SOURCE_AGE_SECONDS
 
 
 def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False):
@@ -147,7 +174,15 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
               "ha_observed_at": None, "vehicle_measured_at": None}
     if state is None:
         return result
+    # Recorder keeps its HA state-change timestamps for ordering and paging.
+    # A live RAK Car field instead reports its own validated receipt timestamp.
+    # A later HA publication of unchanged data cannot fabricate new evidence.
+    field_observation = source == PRIMARY_SOURCE_DOMAIN and field.suffix not in DISPLAY_METADATA
+    reference = state.last_updated if historical else datetime.now(timezone.utc)
     result["ha_observed_at"] = state.last_updated.isoformat()
+    if field_observation and not historical:
+        observed = source_observed_at(state, at=reference)
+        result["ha_observed_at"] = observed.isoformat() if observed is not None else None
     raw = state.state
     if raw == "unavailable":
         return result
@@ -157,9 +192,7 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     # RAK Car preserves stale values as HA states. The existing mobile wire
     # has no stale quality: suppress them rather than advertise fresh values.
     # Synthetic timestamps/serial are display-only and not field observations.
-    if (source == PRIMARY_SOURCE_DOMAIN
-            and field.suffix not in {"serial_no", "last_update", "last_device_exchange_time"}
-            and not source_observation_usable(state, at=state.last_updated if historical else None)):
+    if field_observation and not source_observation_usable(state, at=reference):
         return result
     try:
         if field.domain == "binary_sensor":

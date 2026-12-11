@@ -41,7 +41,7 @@ def discover(hass: HomeAssistant) -> dict[str, tuple[Binding, str]]:
     seen = set()
     for domain in SOURCE_DOMAINS:
         for entry in hass.config_entries.async_entries(domain):
-            if entry.state is not ConfigEntryState.LOADED:
+            if entry.state is not ConfigEntryState.LOADED or entry.domain != domain:
                 continue
             entry_id = entry.entry_id
             for device in dr.async_entries_for_config_entry(registry, entry_id):
@@ -51,7 +51,7 @@ def discover(hass: HomeAssistant) -> dict[str, tuple[Binding, str]]:
                     continue
                 identifiers = [
                     (source, value) for source, value in device.identifiers
-                    if source in SOURCE_DOMAINS and value
+                    if source in SOURCE_DOMAINS and isinstance(value, str) and value
                 ]
                 if len(identifiers) != 1 or identifiers[0][0] != domain:
                     continue
@@ -62,10 +62,17 @@ def discover(hass: HomeAssistant) -> dict[str, tuple[Binding, str]]:
     return result
 
 
-def source_conflict(hass, data):
-    """Same cloud ID across providers cannot have two active gateways."""
-    return any(entry.data.get(CONF_SOURCE_ID) == data.get(CONF_SOURCE_ID)
-               and source_domain(entry.data) != source_domain(data)
+def source_conflict(hass, data, *, entry_id=None):
+    """One gateway per cloud vehicle ID, including restored/disabled entries.
+
+    Multiple loaded upstreams may be visible for explicit selection, but an
+    existing gateway reserves the vehicle until removed. Exclude only the
+    exact current gateway at runtime. Never select or transfer another one.
+    """
+    source_id = data.get(CONF_SOURCE_ID)
+    if not isinstance(source_id, str) or not source_id:
+        return True
+    return any(entry.entry_id != entry_id and entry.data.get(CONF_SOURCE_ID) == source_id
                for entry in hass.config_entries.async_entries(DOMAIN))
 
 

@@ -28,6 +28,17 @@ def main():
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?", manifest["version"])
     if args.version is not None:
         assert manifest["version"] == args.version
+    # The component-only ZIP also distributes code; carry the MIT license
+    # and independent-project notices, and verify they match the repo copies.
+    for root_name, packaged_name in (("LICENSE", "LICENSE.md"),
+                                      ("DISCLAIMER.md", "DISCLAIMER.md"),
+                                      ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
+        expected = (ROOT / root_name).read_text(encoding="utf-8")
+        expected = expected.replace("](LICENSE)", "](LICENSE.md)")
+        for linked in ("PRIVACY.md", "SECURITY.md"):
+            expected = expected.replace("](" + linked + ")",
+                "](https://github.com/kirik2606/RAK-HA-Integration/blob/main/" + linked + ")")
+        assert (COMPONENT / packaged_name).read_text(encoding="utf-8") == expected, packaged_name
     files = []
     for path in sorted(COMPONENT.rglob("*")):
         assert not path.is_symlink(), "Symlink in package"
@@ -48,7 +59,8 @@ def main():
         files.append(path)
     names = {path.relative_to(ROOT).as_posix() for path in files}
     for required in ("__init__.py", "manifest.json", "config_flow.py",
-                     "strings.json", "translations/ru.json", "translations/en.json", "brand/icon.png"):
+                     "strings.json", "translations/ru.json", "translations/en.json", "brand/icon.png",
+                     "LICENSE.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md"):
         assert "custom_components/rak_ha/" + required in names
     with tempfile.TemporaryDirectory() as directory:
         archive = Path(directory) / "rak_ha-preflight.zip"

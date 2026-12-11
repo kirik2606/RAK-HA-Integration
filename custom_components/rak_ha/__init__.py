@@ -31,7 +31,7 @@ def active_binding(hass, entry_id):
                 and entry.state is ConfigEntryState.LOADED
                 and entry_id in hass.data.get(DOMAIN, {})
                 and binding_available(hass, entry.data)
-                and not source_conflict(hass, entry.data))
+                and not source_conflict(hass, entry.data, entry_id=entry_id))
 
 
 def binding_generation(hass, entry_id):
