@@ -40,6 +40,17 @@ async def async_setup_entry(hass, entry):
             if unit is not None:
                 attrs["unit_of_measurement"] = unit
             hass.states.async_set(entity.entity_id, raw, attrs)
+        # RAK Car 1.1.0 uses an entry-scoped unique ID and local HA timestamp,
+        # without cloud observation metadata for numeric template sensors.
+        for sensor_id, definition in entry.options.get("custom_sensors", {}).items():
+            if definition["device_id"] != value:
+                continue
+            entity = entities.async_get_or_create(
+                "sensor", "rak_car", f"rak_car_custom_{entry.entry_id}_{sensor_id}",
+                config_entry=entry, device_id=device.id,
+                suggested_object_id=f"rak_custom_{sensor_id}")
+            hass.states.async_set(entity.entity_id, "25" if sensor_id == "a" * 32 else "99",
+                                  {"unit_of_measurement": "L"})
     await hass.config_entries.async_forward_entry_setups(entry, ["button"])
     return True
 
