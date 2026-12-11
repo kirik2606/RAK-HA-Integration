@@ -1,15 +1,19 @@
 """Bounded read-only source-declared catalog, not a generic HA registry export.
 
-Only the installed RAK Car source's explicitly declared optional sensor types
-are eligible. No imports/requests to the source transport, no raw attributes
+Only the installed RAK Car source's explicitly declared optional types and
+administrator-configured numeric sensors of the bound vehicle are eligible. No imports/requests to the source transport, no raw attributes
 or caller-supplied entity IDs. The source contract must not declare private
 data as public telemetry. Unknown/malformed metadata fails closed.
 """
 import json
 import re
 import sys
-from .const import PRIMARY_SOURCE_DOMAIN, source_domain
-from .telemetry import ALL_FIELDS, Field, project, resolve_entity
+from collections.abc import Mapping
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import entity_registry as er
+from .const import (PRIMARY_SOURCE_DOMAIN, CONF_DEVICE_ID, CONF_SOURCE_ENTRY,
+                    CONF_SOURCE_ID, source_domain)
+from .telemetry import ALL_FIELDS, Field, project, resolve_entity, normalized_number
 
 VERSION = 1
 MAX_SENSORS = 96
@@ -70,6 +74,68 @@ def definitions(optional, sim2, *, location):
     return candidates
 
 
+CUSTOM_UUID = re.compile(r"[0-9a-f]{32}")
+
+
+def custom_rows(hass, binding, *, location):
+    """Export local calculated readings, never cloud observation evidence.
+
+    An HA administrator explicitly assigns a custom sensor to a car. Because
+    arbitrary Jinja inputs can include location, require location permission
+    in addition to the extended snapshot's vehicle.read authorization.
+    Do not execute templates or disclose their sources, entity IDs or attributes.
+    """
+    if not location:
+        return
+    entry_id = binding.get(CONF_SOURCE_ENTRY)
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if (entry is None or entry.domain != PRIMARY_SOURCE_DOMAIN
+            or entry.state is not ConfigEntryState.LOADED):
+        return
+    definitions = entry.options.get("custom_sensors", {})
+    if not isinstance(definitions, Mapping):
+        return
+    registry = er.async_get(hass)
+    for sensor_id, definition in sorted(definitions.items(), key=lambda item: str(item[0])):
+        if (not isinstance(sensor_id, str) or not CUSTOM_UUID.fullmatch(sensor_id)
+                or not isinstance(definition, Mapping)
+                or definition.get("device_id") != binding.get(CONF_SOURCE_ID)):
+            continue
+        name = definition.get("name")
+        unit = definition.get("unit") or None
+        if not isinstance(name, str) or not name.strip() or len(name) > 100 or not name.isprintable():
+            continue
+        name = name.strip()[:80]
+        if unit is not None and (not isinstance(unit, str) or len(unit) > 32 or not unit.isprintable()):
+            continue
+        unique_id = f"rak_car_custom_{entry_id}_{sensor_id}"
+        entity_id = registry.async_get_entity_id("sensor", PRIMARY_SOURCE_DOMAIN, unique_id)
+        item = registry.async_get(entity_id) if entity_id else None
+        if (item is None or item.disabled_by is not None
+                or item.platform != PRIMARY_SOURCE_DOMAIN or item.domain != "sensor"
+                or item.unique_id != unique_id or item.config_entry_id != entry_id
+                or item.device_id != binding.get(CONF_DEVICE_ID)):
+            continue
+        key = f"custom_{sensor_id}"
+        row = {"id": key, "name": name, "kind": "number", "category": "other",
+               "value": None, "unit": unit, "quality": "unavailable",
+               "ha_observed_at": None, "vehicle_measured_at": None}
+        state = hass.states.get(entity_id)
+        if state is not None:
+            row["ha_observed_at"] = state.last_updated.isoformat()
+            if state.state == "unknown":
+                row["quality"] = "unknown"
+            elif state.state != "unavailable":
+                try:
+                    row["value"] = normalized_number(
+                        state.state, state.attributes.get("unit_of_measurement"),
+                        Field("sensor", key, unit))
+                    row["quality"] = "unverified"
+                except (ValueError, TypeError, OverflowError):
+                    row["quality"] = "invalid"
+        yield row
+
+
 def read_catalog(hass, binding, *, location=False):
     if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
         return []
@@ -95,6 +161,13 @@ def read_catalog(hass, binding, *, location=False):
             reading = {**reading, "value": None, "quality": "invalid"}
             reading.pop("last_known_value", None)
         row = {"id": key, "name": name, "kind": field.kind, "category": "other", **reading}
+        size += len(json.dumps(row, ensure_ascii=True).encode("ascii")) + 2
+        if size > MAX_CATALOG_BYTES:
+            break
+        result.append(row)
+    for row in custom_rows(hass, binding, location=location):
+        if len(result) >= MAX_SENSORS:
+            break
         size += len(json.dumps(row, ensure_ascii=True).encode("ascii")) + 2
         if size > MAX_CATALOG_BYTES:
             break
