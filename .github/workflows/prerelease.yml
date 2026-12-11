@@ -1,15 +1,15 @@
-name: Publish RAK HA 2.0.1 stable release
+name: Publish RAK HA 2.0.2 stable release
 on:
   push:
-    branches: ['release/2.0.1']
+    branches: ['release/2.0.2']
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: rak-ha-rc-2-0-1
+  group: rak-ha-stable-2-0-2
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release/2.0.1'
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release/2.0.2'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -24,38 +24,27 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 110); do
-            test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.1" --jq .object.sha)" = "$EXPECTED_SHA"
+            test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.2" --jq .object.sha)" = "$EXPECTED_SHA"
             ready=true
             for workflow in foundation.yml android-compatibility.yml validate.yml; do
-              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
+              result="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.2&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')"
               case "$result" in
                 success) ;;
                 "") ready=false ;;
                 *) echo "Required workflow $workflow concluded $result"; exit 1 ;;
               esac
             done
-            # The Android PR runs with no signing secrets. Its exact pin and
-            # all four successful API tests must agree with this server commit.
-            android_head="$(gh api repos/kirik2606/RAK-HA/pulls/22 --jq .head.sha)"
-            [[ "$android_head" =~ ^[0-9a-f]{40}$ ]]
-            registry="$(gh api "repos/kirik2606/RAK-HA/contents/COMPATIBILITY.json?ref=$android_head" --jq .content | base64 --decode)"
-            if ! jq -e --arg sha "$EXPECTED_SHA" '.releases["5.2.4"].integration == [{"version":"2.0.1","revision":$sha}]' <<< "$registry" >/dev/null; then
-              ready=false
-            else
-              android_run="$(gh api "repos/kirik2606/RAK-HA/actions/workflows/build.yml/runs?event=pull_request&head_sha=$android_head&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .id // ""')"
-              if [ -z "$android_run" ]; then
-                ready=false
-              else
-                jobs="$(gh api --paginate "repos/kirik2606/RAK-HA/actions/runs/$android_run/jobs?per_page=100" --jq '.jobs[]' | jq -s '.')"
-                if ! jq -e '[.[] | select(.name | startswith("android-api-v2 (API "))] | length == 4 and all(.[]; .conclusion == "success")' <<< "$jobs" >/dev/null; then ready=false; fi
-              fi
-            fi
             if [ "$ready" = true ]; then exit 0; fi
             sleep 30
           done
           echo "Timed out waiting for required CI"; exit 1
+  android-client:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release/2.0.2'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-client.yml
   package:
-    needs: gate
+    needs: [gate, android-client]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -71,10 +60,10 @@ jobs:
       - name: Verify and package exact stable revision
         run: |
           python research/release/check_wire.py
-          python research/release/check_package.py --version 2.0.1 --output "$RUNNER_TEMP/rak_ha-2.0.1.zip"
+          python research/release/check_package.py --version 2.0.2 --output "$RUNNER_TEMP/rak_ha-2.0.2.zip"
           cd "$RUNNER_TEMP"
-          sha256sum rak_ha-2.0.1.zip > rak_ha-2.0.1.zip.sha256
-          sha256sum --check rak_ha-2.0.1.zip.sha256
+          sha256sum rak_ha-2.0.2.zip > rak_ha-2.0.2.zip.sha256
+          sha256sum --check rak_ha-2.0.2.zip.sha256
       - name: Publish stable release once
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,16 +72,20 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.1" --jq .object.sha)" = "$EXPECTED_SHA"
+          test "$(gh api "repos/$REPO/git/ref/heads/release/2.0.2" --jq .object.sha)" = "$EXPECTED_SHA"
           for workflow in foundation.yml android-compatibility.yml validate.yml; do
-            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.1&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
+            test "$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.2&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .conclusion // ""')" = success
           done
-          if gh release view v2.0.1 --repo "$REPO" >/dev/null 2>&1; then
+          validation_run="$(gh api "repos/$REPO/actions/workflows/validate.yml/runs?head_sha=$EXPECTED_SHA&event=push&branch=release%2F2.0.2&per_page=20" --jq '.workflow_runs | sort_by(.created_at) | last | .id')"
+          for job in hassfest hacs; do
+            test "$(gh api "repos/$REPO/actions/runs/$validation_run/jobs?per_page=100" --jq ".jobs[] | select(.name == \"$job\") | .conclusion")" = success
+          done
+          if gh release view v2.0.2 --repo "$REPO" >/dev/null 2>&1; then
             echo "Release already published; refusing modification"; exit 0
           fi
-          if git ls-remote --exit-code --tags origin refs/tags/v2.0.1 >/dev/null; then
+          if git ls-remote --exit-code --tags origin refs/tags/v2.0.2 >/dev/null; then
             echo "Release tag already exists; refusing reuse"; exit 1
           else
             test "$?" -eq 2
           fi
-          gh release create v2.0.1 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.1" --notes-file docs/RELEASE_2.0.1.md --latest=true "$RUNNER_TEMP/rak_ha-2.0.1.zip" "$RUNNER_TEMP/rak_ha-2.0.1.zip.sha256"
+          gh release create v2.0.2 --repo "$REPO" --target "$EXPECTED_SHA" --title "RAK HA Integration 2.0.2" --notes-file docs/RELEASE_2.0.2.md --latest=true "$RUNNER_TEMP/rak_ha-2.0.2.zip" "$RUNNER_TEMP/rak_ha-2.0.2.zip.sha256"
