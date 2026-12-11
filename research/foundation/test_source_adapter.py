@@ -12,7 +12,7 @@ from custom_components.rak_ha import active_binding, RECOVERY_RUNTIME
 from homeassistant.config_entries import ConfigEntryState
 from custom_components.rak_ha.commands import automatic_motion_reason
 from custom_components.rak_ha.guarded_action import native_trigger_matches
-from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, MAX_SENSORS
+from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, custom_rows, MAX_SENSORS
 from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
@@ -33,6 +33,68 @@ class Sources(TestCase):
         self.assertIn("new_gps", definitions(declared, {}, location=True))
         self.assertEqual(read_catalog(None, {}), [])
         self.assertEqual(MAX_SENSORS, 96)
+
+    def test_custom_sensor_catalog(self):
+        uid = "a" * 32
+        foreign = "b" * 32
+        key = f"custom_{uid}"
+        unique_id = f"rak_car_custom_entry_{uid}"
+        data = Binding("device", "entry", "42", "rak_car").as_data()
+        definition = {"name": "Free tank capacity", "device_id": "42",
+                      "unit": "L", "template": "{{ 60 - 35 }}"}
+        configured = {uid: definition, foreign: {**definition, "device_id": "43"}}
+        entry = SimpleNamespace(domain="rak_car", state=ConfigEntryState.LOADED,
+                                options={"custom_sensors": configured})
+        item = SimpleNamespace(platform="rak_car", domain="sensor",
+                               unique_id=unique_id, config_entry_id="entry",
+                               device_id="device", disabled_by=None)
+        registry = Mock()
+        registry.async_get_entity_id.return_value = "sensor.custom_renamed"
+        registry.async_get.return_value = item
+        state = self.state("25", unit_of_measurement="L")
+        state.attributes = {"unit_of_measurement": "L"}
+        hass = SimpleNamespace(config_entries=Mock(), states=Mock())
+        hass.config_entries.async_get_entry.return_value = entry
+        hass.states.get.return_value = state
+        with patch("custom_components.rak_ha.sensor_catalog.er.async_get", return_value=registry), patch(
+                "custom_components.rak_ha.sensor_catalog.resolve_entity", return_value=None):
+            def rows():
+                return read_catalog(hass, data, location=True)
+            result = rows()
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0], {"id": key, "name": definition["name"],
+                "kind": "number", "category": "other", "value": 25.0,
+                "unit": "L", "quality": "unverified",
+                "ha_observed_at": state.last_updated.isoformat(), "vehicle_measured_at": None})
+            registry.async_get_entity_id.assert_called_with("sensor", "rak_car", unique_id)
+            self.assertEqual(list(custom_rows(hass, data, location=False)), [])
+            self.assertEqual(read_catalog(hass, data, location=False), [])
+            self.assertEqual(read_catalog(hass, {**data, "source_domain": "prizrak"}, location=True), [])
+            for attr in ("platform", "domain", "device_id", "config_entry_id", "unique_id", "disabled_by"):
+                previous = getattr(item, attr)
+                setattr(item, attr, "wrong")
+                self.assertEqual(rows(), [])
+                setattr(item, attr, previous)
+            for raw, quality in (("0", "unverified"), ("-1.5", "unverified"),
+                                 ("unknown", "unknown"), ("unavailable", "unavailable"),
+                                 ("nan", "invalid"), ("inf", "invalid"), ("bad", "invalid")):
+                state.state = raw
+                result = rows()[0]
+                self.assertEqual(result["quality"], quality)
+                self.assertEqual(result["value"], float(raw) if quality == "unverified" else None)
+            state.state = "12"
+            state.attributes = {"unit_of_measurement": "V"}
+            self.assertEqual(rows()[0]["quality"], "invalid")
+            state.attributes = {"unit_of_measurement": "L"}
+            definition["name"] = "Renamed"
+            self.assertEqual(rows()[0]["id"], key)
+            self.assertEqual(rows()[0]["name"], "Renamed")
+            self.assertEqual(rows()[0]["value"], 12)
+            entry.state = ConfigEntryState.NOT_LOADED
+            self.assertEqual(rows(), [])
+            entry.state = ConfigEntryState.LOADED
+            del configured[uid]
+            self.assertEqual(rows(), [])
 
     def test_exact_registry_binding(self):
         for domain in ("prizrak", "rak_car"):
