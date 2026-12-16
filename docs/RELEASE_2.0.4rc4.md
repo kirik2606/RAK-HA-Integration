@@ -1,0 +1,3 @@
+# RAK HA Integration 2.0.4rc4
+
+Honor the exact bound RAK Car RC9 command transport policy independently of the vehicle session enum, including authorized native automations. Only the trusted source's explicit command_session_independent marker enables this change. Preserve movement veto, engine/guard/lock checks, trigger and conditions, authorization, exact registry entity, durable ledger, rate limits and no retries. Other sources retain their previous policy. Existing four button identities remain. Explicit manual capabilities from RC3 retained. Synthetic CI only; live owner validation required.

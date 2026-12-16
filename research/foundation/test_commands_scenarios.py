@@ -123,6 +123,11 @@ class Commands(IsolatedAsyncioTestCase):
         fields["rpm"]["value"] = 0
         fields["connection"]["value"] = False
         self.assertEqual(automatic_source_reason({"fields": fields}, "start"), "connection_unavailable")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "start", session_independent=True))
+        fields["speed"]["value"] = 1
+        self.assertEqual(automatic_source_reason({"fields": fields}, "start", session_independent=True), "vehicle_moving")
+        fields["speed"]["value"] = None
+        self.assertEqual(automatic_source_reason({"fields": fields}, "start", session_independent=True), "motion_unknown")
 
     async def test_native_dispatch_reserves_and_rechecks(self):
         self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))

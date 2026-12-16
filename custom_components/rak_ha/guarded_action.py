@@ -17,7 +17,7 @@ from .const import (DOMAIN, CONF_AUTONOMOUS_ALLOWED, CONF_SOURCE_ID,
 from .security_store import canonical_uuid
 from .commands import automatic_source_reason
 from .execution import ExecutionError, LimitDenied, vehicle_scope
-from .source_commands import resolve_command
+from .source_commands import resolve_command, command_session_independent
 from .native_scenarios import native_id, native_entity, native_unit_matches, logical_spec
 from .scenarios import InvalidScenario, SCENARIO_ACTIONS, LEGACY_ACTIONS
 from .telemetry import Telemetry, TelemetryUnavailable, source_observation_usable
@@ -267,7 +267,8 @@ def register_guarded_action(hass):
                     # Reject duplicate known-state commands; start/stop retain movement veto.
                     if spec["action"] in LEGACY_ACTIONS or spec["action"] in ("guard_on", "guard_off"):
                         snapshot = Telemetry(hass).snapshot(entry.entry_id)
-                        reason = automatic_source_reason(snapshot, spec["action"])
+                        reason = automatic_source_reason(snapshot, spec["action"],
+                            session_independent=command_session_independent(hass, binding))
                         if reason is not None:
                             return reason, None
                     target = resolve_command(hass, entry.entry_id, spec["action"])

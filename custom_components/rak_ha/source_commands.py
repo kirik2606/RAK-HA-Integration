@@ -48,6 +48,12 @@ def explicit_session_device(hass, binding):
     return client, device
 
 
+def command_session_independent(hass, binding):
+    """Only the bound source may declare its own command transport policy."""
+    target = explicit_session_device(hass, binding)
+    return target is not None and getattr(target[0], "command_session_independent", False) is True
+
+
 def closed_session_device(hass, binding):
     target = explicit_session_device(hass, binding)
     if target is None:

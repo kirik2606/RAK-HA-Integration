@@ -106,7 +106,7 @@ def automatic_motion_reason(snapshot):
     return None
 
 
-def automatic_source_reason(snapshot, action):
+def automatic_source_reason(snapshot, action, *, session_independent=False):
     fields = snapshot.get("fields", {}) if isinstance(snapshot, dict) else {}
 
     def reported(key):
@@ -127,7 +127,7 @@ def automatic_source_reason(snapshot, action):
     reason = automatic_motion_reason(snapshot)
     if reason is not None:
         return reason
-    if reported("connection") is not True:
+    if not session_independent and reported("connection") is not True:
         return "connection_unavailable"
     rpm, ignition = reported("rpm"), reported("ignition")
     if type(rpm) not in (int, float) or not isfinite(rpm) or rpm < 0 or type(ignition) is not bool:
