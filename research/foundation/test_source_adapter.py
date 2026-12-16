@@ -36,8 +36,7 @@ class Sources(TestCase):
         for state in ("ConnectFailed", "WaitingForConnect", "Connected", None):
             client.device_states[42]["connection_state"] = state
             self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
-            if state != "Connected":
-                self.assertIsNone(explicit_command_target(hass, binding, "guard_on"))
+            self.assertEqual(explicit_command_target(hass, binding, "guard_on"), before)
         client.device_states[42]["connection_state"] = "Disconnected"
         client.manual_command_available.return_value = False
         self.assertEqual(closed_session_device(hass, binding), (client, 42))

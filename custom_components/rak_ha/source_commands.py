@@ -45,8 +45,6 @@ def explicit_session_device(hass, binding):
     if len(devices) != 1:
         return None
     device = devices[0]
-    if getattr(client, "device_states", {}).get(device, {}).get("connection_state") not in {"Connected", "Disconnected"}:
-        return None
     return client, device
 
 
@@ -55,7 +53,7 @@ def closed_session_device(hass, binding):
     if target is None:
         return None
     client, device = target
-    return target if client.device_states[device].get("connection_state") == "Disconnected" else None
+    return target if getattr(client, "device_states", {}).get(device, {}).get("connection_state") == "Disconnected" else None
 
 
 def explicit_command_target(hass, binding, action):
@@ -147,6 +145,20 @@ class CommandInspection:
                     and closed_session_device(self.hass, entry.data) is not None)
         except (SessionError, TelemetryUnavailable, ValueError):
             return False
+
+    def manual_command_actions(self, session):
+        """Explicit authenticated actions independent of vehicle session enum."""
+        actions = []
+        for action in COMMAND_FIELDS:
+            if not session.permits("command." + action):
+                continue
+            try:
+                self._ledger()
+                if self._target(session, action)[2] is not None:
+                    actions.append(action)
+            except (CommandDenied, TelemetryUnavailable, SessionError, ValueError):
+                continue
+        return actions
 
     def manual_session_actions(self, session):
         actions = []
