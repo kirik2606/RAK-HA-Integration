@@ -17,7 +17,7 @@ from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
     def test_explicit_closed_session_adapter_is_source_bound(self):
-        from custom_components.rak_ha.source_commands import manual_session_target
+        from custom_components.rak_ha.source_commands import manual_session_target, closed_session_device
         client = SimpleNamespace(provider="prizrak", device_states={42: {"connection_state": "Disconnected"}},
                                  manual_command_available=Mock(return_value=True), send_manual_command=Mock())
         coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
@@ -33,6 +33,7 @@ class Sources(TestCase):
             self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
         client.device_states[42]["connection_state"] = "Disconnected"
         client.manual_command_available.return_value = False
+        self.assertEqual(closed_session_device(hass, binding), (client, 42))
         self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
         client.manual_command_available.return_value = True
         coordinator.catalog = []

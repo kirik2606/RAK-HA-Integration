@@ -27,9 +27,9 @@ PROVIDER_COMMANDS = {"guard_on": "GuardOn", "guard_off": "GuardOff",
                      "start": "AutolaunchOn", "stop": "AutolaunchOff"}
 
 
-def manual_session_target(hass, binding, action):
-    """Opt-in adapter on the exact bound RAK Car source, never a scenario path."""
-    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN or action not in PROVIDER_COMMANDS:
+def closed_session_device(hass, binding):
+    """Recognize the candidate source without treating a session as reachability."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
         return None
     coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
     client = getattr(coordinator, "client", None)
@@ -47,8 +47,19 @@ def manual_session_target(hass, binding, action):
     device = devices[0]
     if getattr(client, "device_states", {}).get(device, {}).get("connection_state") != "Disconnected":
         return None
+    return client, device
+
+
+def manual_session_target(hass, binding, action):
+    """Opt-in adapter on the exact bound RAK Car source, never a scenario path."""
+    if action not in PROVIDER_COMMANDS:
+        return None
+    target = closed_session_device(hass, binding)
+    if target is None:
+        return None
+    client, device = target
     command = PROVIDER_COMMANDS[action]
-    return (client, device, command) if available(device, command) is True else None
+    return (client, device, command) if client.manual_command_available(device, command) is True else None
 
 
 class CommandInspection:
@@ -102,6 +113,21 @@ class CommandInspection:
             if session.permits("command." + action) and self.check(session, action)["available"]:
                 return True
         return False
+
+    def session_closed(self, session):
+        if not session.permits("vehicle.read"):
+            return False
+        try:
+            entry_id = session.authorized_entry("vehicle.read")
+            if not active_binding(self.hass, entry_id):
+                return False
+            entry = self.hass.config_entries.async_get_entry(entry_id)
+            entity = resolve_entity(self.hass, entry.data, Field("binary_sensor", "connection"))
+            state = self.hass.states.get(entity) if entity else None
+            return (state is not None and state.state == "off"
+                    and closed_session_device(self.hass, entry.data) is not None)
+        except (SessionError, TelemetryUnavailable, ValueError):
+            return False
 
     def manual_session_actions(self, session):
         actions = []

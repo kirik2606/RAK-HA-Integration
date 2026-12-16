@@ -43,3 +43,5 @@ RAK Car: первые 120 секунд от подтверждённого ло�
 ### Optional manual session capability (2.0.4rc1)
 
 `capabilities.manual_session_actions` is an optional array of fixed logical action names. It is not evidence that the vehicle is online; it lists only explicitly permitted foreground actions eligible for a single normal provider RPC after a reported `Disconnected` session, on an exact registry-bound RAK Car source exposing the candidate adapter. Clients must treat absent/unknown values as no eligibility. Use the existing command.check/prepare/execute confirmation flow; the server revalidates the target and authorization at each step. No automated or widget command policy is changed; no retry or delivery guarantee.
+
+`capabilities.tecel_session_closed` is a read-permission-scoped, registry-bound report of the candidate source's closed session, independent of command availability. It does not assert vehicle reachability. Missing capability means unsupported.
