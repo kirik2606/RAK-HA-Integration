@@ -206,6 +206,7 @@ class Protocol:
                     result["manual_session_actions"] = self.command_inspection.manual_session_actions(self.session)
                     result["manual_command_actions"] = self.command_inspection.manual_command_actions(self.session)
                     result["tecel_session_closed"] = self.command_inspection.session_closed(self.session)
+                    result["tecel_session_independent"] = self.command_inspection.tecel_session_independent(self.session)
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))

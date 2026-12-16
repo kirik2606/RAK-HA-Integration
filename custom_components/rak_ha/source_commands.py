@@ -137,6 +137,18 @@ class CommandInspection:
                 return True
         return False
 
+    def tecel_session_independent(self, session):
+        if not session.permits("vehicle.read"):
+            return False
+        try:
+            entry_id = session.authorized_entry("vehicle.read")
+            if not active_binding(self.hass, entry_id):
+                return False
+            entry = self.hass.config_entries.async_get_entry(entry_id)
+            return command_session_independent(self.hass, entry.data)
+        except (SessionError, TelemetryUnavailable, ValueError):
+            return False
+
     def session_closed(self, session):
         if not session.permits("vehicle.read"):
             return False
