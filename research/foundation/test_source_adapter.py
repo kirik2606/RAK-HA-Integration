@@ -16,6 +16,29 @@ from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, c
 from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
+    def test_explicit_closed_session_adapter_is_source_bound(self):
+        from custom_components.rak_ha.source_commands import manual_session_target
+        client = SimpleNamespace(provider="prizrak", device_states={42: {"connection_state": "Disconnected"}},
+                                 manual_command_available=Mock(return_value=True), send_manual_command=Mock())
+        coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
+        hass = SimpleNamespace(data={"rak_car": {"entry": coordinator}})
+        binding = Binding("device", "entry", "42", "rak_car").as_data()
+        self.assertEqual(manual_session_target(hass, binding, "guard_on"), (client, 42, "GuardOn"))
+        client.manual_command_available.assert_called_with(42, "GuardOn")
+        for bad in ({**binding, "source_id": "43"}, {**binding, "source_entry": "other"},
+                    {**binding, "source_domain": "prizrak"}):
+            self.assertIsNone(manual_session_target(hass, bad, "guard_on"))
+        for state in ("ConnectFailed", "WaitingForConnect", "Connected", None):
+            client.device_states[42]["connection_state"] = state
+            self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
+        client.device_states[42]["connection_state"] = "Disconnected"
+        client.manual_command_available.return_value = False
+        self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
+        client.manual_command_available.return_value = True
+        coordinator.catalog = []
+        self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
+        client.send_manual_command.assert_not_called()
+
     def test_catalog_declared_types_and_location(self):
         def row(path, kind="number"):
             return ("Sensor", path, kind, "mdi:gauge", True)

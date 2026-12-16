@@ -1,6 +1,6 @@
 """Fixed source button mapping and explicit manual requests; no automatic sending."""
 from . import active_binding, EXECUTION_RUNTIME
-from .const import CONF_SOURCE_ID
+from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, PRIMARY_SOURCE_DOMAIN, source_domain
 from .commands import CommandExecutor, CommandDenied
 from .execution import vehicle_scope
 from .sessions import SessionError
@@ -21,6 +21,34 @@ def resolve_command(hass, entry_id, action):
         raise TelemetryUnavailable
     entry = hass.config_entries.async_get_entry(entry_id)
     return resolve_entity(hass, entry.data, COMMAND_FIELDS[action])
+
+
+PROVIDER_COMMANDS = {"guard_on": "GuardOn", "guard_off": "GuardOff",
+                     "start": "AutolaunchOn", "stop": "AutolaunchOff"}
+
+
+def manual_session_target(hass, binding, action):
+    """Opt-in adapter on the exact bound RAK Car source, never a scenario path."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN or action not in PROVIDER_COMMANDS:
+        return None
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    client = getattr(coordinator, "client", None)
+    if client is None or getattr(client, "provider", "prizrak") != "prizrak":
+        return None
+    available = getattr(client, "manual_command_available", None)
+    send = getattr(client, "send_manual_command", None)
+    if not callable(available) or not callable(send):
+        return None
+    # Catalog is filtered by the source entry (including hidden devices).
+    devices = [d["device_id"] for d in getattr(coordinator, "catalog", ())
+               if str(d.get("device_id")) == binding[CONF_SOURCE_ID]]
+    if len(devices) != 1:
+        return None
+    device = devices[0]
+    if getattr(client, "device_states", {}).get(device, {}).get("connection_state") != "Disconnected":
+        return None
+    command = PROVIDER_COMMANDS[action]
+    return (client, device, command) if available(device, command) is True else None
 
 
 class CommandInspection:
@@ -45,10 +73,12 @@ class CommandInspection:
         scope = vehicle_scope(entry.data[CONF_SOURCE_ID])
         entity_id = resolve_command(self.hass, entry_id, action)
         state = self.hass.states.get(entity_id) if entity_id else None
-        if (state is None or state.state == "unavailable"
-                or not self.hass.services.has_service("button", "press")):
+        if state is None or not self.hass.services.has_service("button", "press"):
             raise CommandDenied("Command entity unavailable")
-        return scope, entity_id
+        manual = manual_session_target(self.hass, entry.data, action)
+        if state.state == "unavailable" and manual is None:
+            raise CommandDenied("Command entity unavailable")
+        return scope, entity_id, manual
 
     def _ledger(self):
         ledger = self.hass.data.get(EXECUTION_RUNTIME)
@@ -73,8 +103,21 @@ class CommandInspection:
                 return True
         return False
 
+    def manual_session_actions(self, session):
+        actions = []
+        for action in COMMAND_FIELDS:
+            if not session.permits("command." + action):
+                continue
+            try:
+                self._ledger()
+                if self._target(session, action)[2] is not None:
+                    actions.append(action)
+            except (CommandDenied, TelemetryUnavailable, SessionError, ValueError):
+                continue
+        return actions
+
     def prepare(self, session, action):
-        scope, _ = self._target(session, action)
+        scope, entity, manual = self._target(session, action)
         ledger = self._ledger()
         # A new explicit preparation invalidates older outstanding offers.
         self.reset()
@@ -82,8 +125,9 @@ class CommandInspection:
 
         def authorize(owner, expected_scope, operation):
             try:
-                current_scope, _ = self._target(session, operation)
+                current_scope, current_entity, current_manual = self._target(session, operation)
                 return (owner == session.connection_id and current_scope == expected_scope
+                        and current_entity == entity and current_manual == manual
                         and self.hass.data.get(EXECUTION_RUNTIME) is ledger and ledger.ready)
             except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
                 return False
@@ -91,9 +135,12 @@ class CommandInspection:
         async def send(expected_scope, operation):
             if not authorize(session.connection_id, expected_scope, operation):
                 raise CommandDenied
-            current_scope, entity_id = self._target(session, operation)
-            if current_scope != expected_scope:
+            current_scope, entity_id, current_manual = self._target(session, operation)
+            if current_scope != expected_scope or entity_id != entity or current_manual != manual:
                 raise CommandDenied
+            if current_manual is not None:
+                client, device, command = current_manual
+                return await client.send_manual_command(device, command) is True
             # Fixed HA service, exact registry-verified entity, one call.
             # The phone cannot provide a service name or entity_id.
             await self.hass.services.async_call(

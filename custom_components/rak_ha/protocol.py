@@ -202,6 +202,8 @@ class Protocol:
                 result["scenarios_available"] = self.autonomous_available(self.session)
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
+                if self.command_inspection is not None:
+                    result["manual_session_actions"] = self.command_inspection.manual_session_actions(self.session)
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
