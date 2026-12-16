@@ -17,7 +17,7 @@ from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
     def test_explicit_closed_session_adapter_is_source_bound(self):
-        from custom_components.rak_ha.source_commands import manual_session_target, closed_session_device
+        from custom_components.rak_ha.source_commands import manual_session_target, closed_session_device, explicit_command_target
         client = SimpleNamespace(provider="prizrak", device_states={42: {"connection_state": "Disconnected"}},
                                  manual_command_available=Mock(return_value=True), send_manual_command=Mock())
         coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
@@ -25,12 +25,19 @@ class Sources(TestCase):
         binding = Binding("device", "entry", "42", "rak_car").as_data()
         self.assertEqual(manual_session_target(hass, binding, "guard_on"), (client, 42, "GuardOn"))
         client.manual_command_available.assert_called_with(42, "GuardOn")
+        before = explicit_command_target(hass, binding, "guard_on")
+        client.device_states[42]["connection_state"] = "Connected"
+        self.assertEqual(explicit_command_target(hass, binding, "guard_on"), before)
+        self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
+        client.device_states[42]["connection_state"] = "Disconnected"
         for bad in ({**binding, "source_id": "43"}, {**binding, "source_entry": "other"},
                     {**binding, "source_domain": "prizrak"}):
             self.assertIsNone(manual_session_target(hass, bad, "guard_on"))
         for state in ("ConnectFailed", "WaitingForConnect", "Connected", None):
             client.device_states[42]["connection_state"] = state
             self.assertIsNone(manual_session_target(hass, binding, "guard_on"))
+            if state != "Connected":
+                self.assertIsNone(explicit_command_target(hass, binding, "guard_on"))
         client.device_states[42]["connection_state"] = "Disconnected"
         client.manual_command_available.return_value = False
         self.assertEqual(closed_session_device(hass, binding), (client, 42))

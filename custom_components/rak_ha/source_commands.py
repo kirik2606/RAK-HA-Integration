@@ -27,8 +27,8 @@ PROVIDER_COMMANDS = {"guard_on": "GuardOn", "guard_off": "GuardOff",
                      "start": "AutolaunchOn", "stop": "AutolaunchOff"}
 
 
-def closed_session_device(hass, binding):
-    """Recognize the candidate source without treating a session as reachability."""
+def explicit_session_device(hass, binding):
+    """Resolve the same explicit manual route across Connected/Disconnected."""
     if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
         return None
     coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
@@ -45,9 +45,28 @@ def closed_session_device(hass, binding):
     if len(devices) != 1:
         return None
     device = devices[0]
-    if getattr(client, "device_states", {}).get(device, {}).get("connection_state") != "Disconnected":
+    if getattr(client, "device_states", {}).get(device, {}).get("connection_state") not in {"Connected", "Disconnected"}:
         return None
     return client, device
+
+
+def closed_session_device(hass, binding):
+    target = explicit_session_device(hass, binding)
+    if target is None:
+        return None
+    client, device = target
+    return target if client.device_states[device].get("connection_state") == "Disconnected" else None
+
+
+def explicit_command_target(hass, binding, action):
+    if action not in PROVIDER_COMMANDS:
+        return None
+    target = explicit_session_device(hass, binding)
+    if target is None:
+        return None
+    client, device = target
+    command = PROVIDER_COMMANDS[action]
+    return (client, device, command) if client.manual_command_available(device, command) is True else None
 
 
 def manual_session_target(hass, binding, action):
@@ -86,7 +105,7 @@ class CommandInspection:
         state = self.hass.states.get(entity_id) if entity_id else None
         if state is None or not self.hass.services.has_service("button", "press"):
             raise CommandDenied("Command entity unavailable")
-        manual = manual_session_target(self.hass, entry.data, action)
+        manual = explicit_command_target(self.hass, entry.data, action)
         if state.state == "unavailable" and manual is None:
             raise CommandDenied("Command entity unavailable")
         return scope, entity_id, manual
@@ -136,7 +155,9 @@ class CommandInspection:
                 continue
             try:
                 self._ledger()
-                if self._target(session, action)[2] is not None:
+                entry = self.hass.config_entries.async_get_entry(session.authorized_entry("command." + action))
+                if (closed_session_device(self.hass, entry.data) is not None
+                        and self._target(session, action)[2] is not None):
                     actions.append(action)
             except (CommandDenied, TelemetryUnavailable, SessionError, ValueError):
                 continue
