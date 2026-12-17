@@ -5,7 +5,9 @@ from homeassistant.helpers.device_registry import DeviceInfo
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([SyntheticButton(source, suffix)
         for source in ("synthetic-a", "synthetic-b", "rak-only")
-        for suffix in ("guard_on", "guard_off", "autolaunch_on", "autolaunch_off")])
+        for suffix in ("guard_on", "guard_off", "autolaunch_on", "autolaunch_off")] +
+        [SyntheticButton("rak-only", suffix) for suffix in ("autolaunch_extend", "trunk_open")] +
+        [SyntheticButton("synthetic-b", "search_off")])
 
 class SyntheticButton(ButtonEntity):
     _attr_has_entity_name = True

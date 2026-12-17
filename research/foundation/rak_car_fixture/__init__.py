@@ -1,5 +1,6 @@
 """Synthetic public HA entity contract of rak_car rc.6; disposable CI only."""
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from . import optional_telemetry, const
 
@@ -51,8 +52,22 @@ async def async_setup_entry(hass, entry):
                 suggested_object_id=f"rak_custom_{sensor_id}")
             hass.states.async_set(entity.entity_id, "25" if sensor_id == "a" * 32 else "99",
                                   {"unit_of_measurement": "L"})
+    # Synthetic read-only readiness adapter; no provider credentials or network.
+    def additional_ready(source, command):
+        if source != "rak-only":
+            return False
+        if command == "TrunkOpen":
+            return True
+        rpm = hass.states.get("sensor.rak_car_rak_only_rpm")
+        return command == "AutolaunchExtend" and rpm is not None and rpm.state == "850"
+    hass.data.setdefault("rak_car", {})[entry.entry_id] = SimpleNamespace(
+        client=SimpleNamespace(provider="fixture", additional_command_ready=additional_ready),
+        catalog=[{"device_id": value} for value in ("synthetic-a", "synthetic-b", "rak-only")])
     await hass.config_entries.async_forward_entry_setups(entry, ["button"])
     return True
 
 async def async_unload_entry(hass, entry):
-    return await hass.config_entries.async_unload_platforms(entry, ["button"])
+    result = await hass.config_entries.async_unload_platforms(entry, ["button"])
+    if result:
+        hass.data.get("rak_car", {}).pop(entry.entry_id, None)
+    return result
