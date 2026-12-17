@@ -233,6 +233,9 @@ def test_native_pairing_ui(admin, ordinary, entry):
         "command_guard_on", "command_guard_off", "command_start", "command_stop",
         "command_autolaunch_extend", "command_trunk_open", "command_search_on",
         "command_search_off", "command_heater_on", "command_heater_off",
+        "command_trunk_close", "command_heater_extend", "command_preheat_on", "command_preheat_off",
+        "command_fan_on", "command_fan_off", "command_video_on", "command_video_off",
+        "command_comfort_on", "command_comfort_off", "command_alarm_on", "command_alarm_off",
         "scenario_read", "scenario_create", "scenario_delete", "scenario_control",
     }
     changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
