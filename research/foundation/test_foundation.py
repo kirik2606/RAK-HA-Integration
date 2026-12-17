@@ -231,6 +231,8 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert set(permissions["default"]) == {
         "vehicle_read", "vehicle_history", "vehicle_events", "vehicle_location",
         "command_guard_on", "command_guard_off", "command_start", "command_stop",
+        "command_autolaunch_extend", "command_trunk_open", "command_search_on",
+        "command_search_off", "command_heater_on", "command_heater_off",
         "scenario_read", "scenario_create", "scenario_delete", "scenario_control",
     }
     changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],

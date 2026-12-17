@@ -125,6 +125,8 @@ class CommandInspection:
         if action not in COMMAND_FIELDS:
             raise ValueError("Unsupported command")
         entry_id = session.authorized_entry("command." + action)
+        if action in EXTRA_ACTIONS and (not session.permits("vehicle.read") or session.authorized_entry("vehicle.read") != entry_id):
+            raise CommandDenied("Additional command read scope unavailable")
         entry = self.hass.config_entries.async_get_entry(entry_id)
         scope = vehicle_scope(entry.data[CONF_SOURCE_ID])
         entity_id = resolve_command(self.hass, entry_id, action)
