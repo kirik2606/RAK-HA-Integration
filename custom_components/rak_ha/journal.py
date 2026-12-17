@@ -1,7 +1,7 @@
 """Restricted journal projection. The caller cannot choose a vehicle."""
 from . import EXECUTION_RUNTIME, active_binding
 from .const import CONF_SOURCE_ID
-from .execution import ACTIONS, ExecutionError, vehicle_scope
+from .execution import MANUAL_ACTIONS, ExecutionError, vehicle_scope
 from .security_store import canonical_uuid
 from .sessions import SessionError
 
@@ -22,7 +22,7 @@ class Journal:
         return ledger.journal(vehicle_scope(entry.data[CONF_SOURCE_ID]))
 
     def command_status(self, session, action, attempt):
-        if action not in ACTIONS:
+        if action not in MANUAL_ACTIONS:
             raise ValueError("Invalid action")
         canonical_uuid(attempt)
         permission = "command." + action
