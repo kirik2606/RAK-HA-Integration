@@ -221,13 +221,17 @@ public final class ProbeInstrumentation extends Instrumentation {
                         require(proof.getBoolean("ok") && proof.getJSONObject("result").getBoolean("authenticated"));
                         JSONObject caps = channel.ok("capabilities", null);
                         if ("full".equals(mode)) {
-                            require(caps.getJSONArray("permissions").length()==18
+                            require(caps.getJSONArray("permissions").length()==30
                                 && caps.getBoolean("scenario_management_available"));
                             java.util.Set<String> permissions=new java.util.HashSet<>();
                             org.json.JSONArray grants=caps.getJSONArray("permissions");
                             for(int i=0;i<grants.length();i++)permissions.add(grants.getString(i));
-                            for(String action:new String[]{"autolaunch_extend","trunk_open","search_on","search_off","heater_on","heater_off"})
-                                require(permissions.contains("command."+action));
+                            java.util.Set<String> expected = new java.util.HashSet<>(java.util.Arrays.asList(
+                                "vehicle.read","vehicle.history","vehicle.events","vehicle.location",
+                                "scenario.read","scenario.create","scenario.delete","scenario.control"));
+                            for(String action:new String[]{"guard_on","guard_off","start","stop","autolaunch_extend","trunk_open","search_on","search_off","heater_on","heater_off","trunk_close","heater_extend","preheat_on","preheat_off","fan_on","fan_off","video_on","video_off","comfort_on","comfort_off","alarm_on","alarm_off"})
+                                expected.add("command."+action);
+                            require(permissions.equals(expected));
                             require(caps.getInt("additional_action_catalog_version")==1
                                 && caps.getJSONArray("additional_actions").length()==0);
                         } else {
