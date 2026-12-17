@@ -25,13 +25,12 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          # The published test source pins 2.0.1; adapt the assertion only in
-          # this disposable checkout, retaining all other compatibility checks.
+          # The pinned Android probe accepts the previous RC and this candidate.
+          # Keep its compatibility assertion intact; only add disposable custom-sensor checks below.
           contract = Path("app/src/androidTest/java/ru/rak/ha/RakSensorChecks.java")
           source = contract.read_text()
-          old = 'require("2.0.1".equals(expectedServer));'
-          assert source.count(old) == 1
-          contract.write_text(source.replace(old, 'require("2.0.4rc6".equals(expectedServer));'))
+          expected = 'require("2.0.4rc5".equals(expectedServer)||"2.0.4rc6".equals(expectedServer));'
+          assert source.count(expected) == 1
           path = Path("app/src/androidTest/java/ru/rak/ha/RakCarReadProbe.java")
           source = path.read_text()
           anchor = '            JSONObject summary=RakTelemetrySummary.of(caps,fields,new JSONObject(),reply);'
