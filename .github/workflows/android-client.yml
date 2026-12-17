@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: kirik2606/RAK-HA
-          ref: bf4955654b43c7b097212c4ff9c46c25fd6ce7c6
+          ref: 979e7a34a361370310f0cd8d2a16fe0cb24704d8
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
@@ -49,7 +49,7 @@ jobs:
       - name: Build unsigned disposable Android probes
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "bf4955654b43c7b097212c4ff9c46c25fd6ce7c6"
+          test "$(git rev-parse HEAD)" = "979e7a34a361370310f0cd8d2a16fe0cb24704d8"
           bash tests/prepare_android_route_fixture.sh
           if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: kirik2606/RAK-HA
-          ref: bf4955654b43c7b097212c4ff9c46c25fd6ce7c6
+          ref: 979e7a34a361370310f0cd8d2a16fe0cb24704d8
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/rak-build/debug"
           sha256sum --check SHA256SUMS
-          test "$(cat source-sha)" = "bf4955654b43c7b097212c4ff9c46c25fd6ce7c6"
+          test "$(cat source-sha)" = "979e7a34a361370310f0cd8d2a16fe0cb24704d8"
           test "$(git -C "$GITHUB_WORKSPACE/isolated-integration" rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p "$GITHUB_WORKSPACE/app/build/outputs/apk/debug" "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug" "$RUNNER_TEMP/rak-route"
           cp app-debug.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/"
