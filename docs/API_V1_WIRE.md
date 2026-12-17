@@ -37,6 +37,7 @@
 | auth.prove | signature | Proof |
 | capabilities | — | Сессия |
 | vehicle.state | — | vehicle.read |
+| vehicle.state_extended | — | vehicle.read (только HTTPS v2; дополнительные геополя требуют vehicle.location) |
 | vehicle.location | — | vehicle.location |
 | vehicle.history | field, start, end | vehicle.history; для location дополнительно vehicle.location |
 | vehicle.subscribe | scope (state/location) | vehicle.events и право соответствующего чтения |
@@ -91,3 +92,7 @@ API v1 и QR v1 сохраняются. `vehicle.state` может дополн�
 
 ## Диагностика 1.0.6
 Настройки HA «Скачать логи» выгружают ограниченный JSON-журнал соединений через отдельный штатно аутентифицированный администраторский HTTP маршрут, не через мобильный API. Формат API v1 и политика допуска неизменны. Буфер не сохраняется при перезапуске; IP, URL, идентификаторы, секреты и payload не пишутся. См. RELEASE_1.0.6.md.
+
+## Уточнение семантики меток времени HTTPS v2 (2.0.1rc3)
+
+Для RAK Car в live `vehicle.state`, `vehicle.location`, `vehicle.state_extended` и `vehicle.subscribe/events` `ha_observed_at` — проверенная локальная метка получения конкретного поля (`field_observed_at` источника), а не время последней публикации HA. Некорректная, отсутствующая или будущая метка не даёт актуального значения и передаётся как null. Допустимая старая метка может сопровождать unavailable/null; она не подтверждает свежесть. Изменение посторонних атрибутов HA не создаёт новое наблюдение. Истечение свежести отражается даже без нового события HA. `vehicle_measured_at` остаётся null. Для служебных display-only `serial_no`, `last_update`, `last_device_exchange_time`, Prizrak и Recorder history время остаётся прежним (HA state-change/publication time); история по-прежнему строго упорядочена и пагинируется по HA времени. Формат и права операций не изменены.

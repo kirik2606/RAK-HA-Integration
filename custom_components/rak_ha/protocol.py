@@ -14,6 +14,7 @@ from .execution import ExecutionError
 from .commands import CommandDenied
 from .scenario_ownership import OwnershipError
 from .scenario_catalog import SCHEMA_VERSION
+from .sensor_catalog import VERSION as SENSOR_CATALOG_VERSION
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -27,6 +28,7 @@ _OPERATIONS = {
     "auth.prove": {"signature"},
     "capabilities": set(),
     "vehicle.state": set(),
+    "vehicle.state_extended": set(),
     "vehicle.location": set(),
     "vehicle.history": {"field", "start", "end"},
     "vehicle.subscribe": {"scope"},
@@ -195,6 +197,7 @@ class Protocol:
                     self.scenarios(self.session, permission) is not None
                     for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
                     if self.session.permits(permission))
+                result["sensor_catalog_version"] = SENSOR_CATALOG_VERSION if result["vehicle_data_available"] else 0
                 result["scenario_schema_version"] = SCHEMA_VERSION
                 result["scenarios_available"] = self.autonomous_available(self.session)
                 result["commands_available"] = (self.command_inspection is not None
@@ -214,6 +217,17 @@ class Protocol:
                     raise TelemetryUnavailable
                 result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location", display=True)
                 self.session.authorized_entry(permission)
+            elif op == "vehicle.state_extended":
+                entry_id = self.session.authorized_entry("vehicle.read")
+                if self.telemetry is None:
+                    raise TelemetryUnavailable
+                location = self.session.permits("vehicle.location")
+                if location:
+                    self.session.authorized_entry("vehicle.location")
+                result = self.telemetry.extended_snapshot(entry_id, location_allowed=location)
+                self.session.authorized_entry("vehicle.read")
+                if location:
+                    self.session.authorized_entry("vehicle.location")
             elif op == "vehicle.history":
                 entry_id = self.session.authorized_entry("vehicle.history")
                 key = request["field"]

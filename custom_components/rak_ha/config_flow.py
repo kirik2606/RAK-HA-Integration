@@ -22,7 +22,8 @@ from .security_store import PERMISSIONS, SecurityStorageError
 from .addresses import valid_address
 from .network_policy import trusted_admin_context
 from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN, CONF_AUTONOMOUS_ALLOWED
-from .vehicles import discover
+from .vehicles import discover, source_conflict
+from .const import SOURCE_DOMAINS
 
 
 # HA translation keys cannot contain dots. Keep the public permission
@@ -65,8 +66,12 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors[CONF_VEHICLE] = "vehicle_unavailable"
             if not errors:
                 binding, _label = selected
+                # Both providers use the same cloud vehicle ID and execution ledger.
+                # Do not create two gateways to one vehicle via different providers.
                 await self.async_set_unique_id(binding.unique_id)
                 self._abort_if_unique_id_configured()
+                if source_conflict(self.hass, binding.as_data()):
+                    return self.async_abort(reason="already_configured")
                 return self.async_create_entry(
                     title="RAK HA",
                     data=binding.as_data(),
@@ -81,7 +86,9 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 selector.SelectSelectorConfig(
                     options=[
                         {"value": device_id, "label": label}
-                        for device_id, (_, label) in sorted(candidates.items())
+                        for device_id, (_, label) in sorted(candidates.items(),
+                            key=lambda item: (SOURCE_DOMAINS.index(item[1][0].domain),
+                                              item[1][1].casefold(), item[0]))
                     ],
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )

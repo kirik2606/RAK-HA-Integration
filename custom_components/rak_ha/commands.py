@@ -107,10 +107,7 @@ def automatic_motion_reason(snapshot):
 
 
 def automatic_source_reason(snapshot, action):
-    reason = automatic_motion_reason(snapshot)
-    if reason is not None:
-        return reason
-    fields = snapshot["fields"]
+    fields = snapshot.get("fields", {}) if isinstance(snapshot, dict) else {}
 
     def reported(key):
         row = fields.get(key)
@@ -118,6 +115,18 @@ def automatic_source_reason(snapshot, action):
             return row.get("value")
         return None
 
+    if action in ("guard_on", "guard_off"):
+        guard = reported("guard")
+        if type(guard) is not bool:
+            return "guard_state_unknown"
+        if action == "guard_off" and (guard is False or reported("central_lock") is True):
+            return "already_open"
+        if action == "guard_on" and guard is True:
+            return "already_guarded"
+        return None
+    reason = automatic_motion_reason(snapshot)
+    if reason is not None:
+        return reason
     if reported("connection") is not True:
         return "connection_unavailable"
     rpm, ignition = reported("rpm"), reported("ignition")

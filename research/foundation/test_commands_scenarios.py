@@ -1,3 +1,4 @@
+import unittest
 """Internal command and logical scenario tests. No HA command or automation service."""
 import asyncio
 from copy import deepcopy
@@ -327,3 +328,15 @@ class Scenarios(TestCase):
 
 if __name__ == "__main__":
     main(verbosity=2)
+
+
+class KnownGuardTests(unittest.TestCase):
+    def test_no_duplicate_guard_operations(self):
+        fields = {"guard": {"value": False, "quality": "unverified"}}
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_off"), "already_open")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "guard_on"))
+        fields["guard"]["value"] = True
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_on"), "already_guarded")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "guard_off"))
+        fields["central_lock"] = {"value": True, "quality": "unverified"}
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_off"), "already_open")
