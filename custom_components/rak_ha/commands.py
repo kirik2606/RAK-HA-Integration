@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from math import isfinite
 from uuid import uuid4
 
-from .execution import ACTIONS, ExecutionError, vehicle_scope
+from .execution import MANUAL_ACTIONS, ExecutionError, vehicle_scope
 
 OFFER_TTL = 30
 MAX_OFFERS = 32
@@ -43,7 +43,7 @@ class CommandExecutor:
         now = self.clock()
         self.offers = {key: value for key, value in self.offers.items()
                        if value.deadline > now}
-        if (action not in ACTIONS or len(self.offers) >= MAX_OFFERS
+        if (action not in MANUAL_ACTIONS or len(self.offers) >= MAX_OFFERS
                 or scope in self.busy or not self._allowed(owner, scope, action)):
             raise CommandDenied
         key = str(uuid4())

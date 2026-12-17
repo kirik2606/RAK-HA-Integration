@@ -22,6 +22,8 @@ MARKER = "security_server_id"
 PERMISSIONS = frozenset({
     "vehicle.read", "vehicle.history", "vehicle.events", "vehicle.location",
     "command.guard_on", "command.guard_off", "command.start", "command.stop",
+    "command.autolaunch_extend", "command.trunk_open", "command.search_on",
+    "command.search_off", "command.heater_on", "command.heater_off",
     "scenario.read", "scenario.create", "scenario.delete", "scenario.control",
 })
 

@@ -2,7 +2,7 @@
 from . import active_binding, EXECUTION_RUNTIME
 from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, PRIMARY_SOURCE_DOMAIN, source_domain
 from .commands import CommandExecutor, CommandDenied
-from .execution import vehicle_scope
+from .execution import EXTRA_ACTIONS, vehicle_scope
 from .sessions import SessionError
 from .telemetry import Field, TelemetryUnavailable, resolve_entity
 
@@ -11,6 +11,7 @@ COMMAND_FIELDS = {
     "guard_off": Field("button", "guard_off"),
     "start": Field("button", "autolaunch_on"),
     "stop": Field("button", "autolaunch_off"),
+    **{action: Field("button", action) for action in EXTRA_ACTIONS},
 }
 
 
@@ -20,11 +21,32 @@ def resolve_command(hass, entry_id, action):
     if not active_binding(hass, entry_id):
         raise TelemetryUnavailable
     entry = hass.config_entries.async_get_entry(entry_id)
+    if action in EXTRA_ACTIONS and source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN:
+        return None
     return resolve_entity(hass, entry.data, COMMAND_FIELDS[action])
 
 
 PROVIDER_COMMANDS = {"guard_on": "GuardOn", "guard_off": "GuardOff",
                      "start": "AutolaunchOn", "stop": "AutolaunchOff"}
+
+
+EXTRA_PROVIDER_COMMANDS = {"autolaunch_extend": "AutolaunchExtend", "trunk_open": "TrunkOpen",
+                           "search_on": "SearchOn", "search_off": "SearchOff",
+                           "heater_on": "HeaterOn", "heater_off": "HeaterOff"}
+
+
+def extra_source_ready(hass, binding, action):
+    """Only the exact bound RAK Car source can advertise additional readiness."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN or action not in EXTRA_PROVIDER_COMMANDS:
+        return False
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    client = getattr(coordinator, "client", None)
+    ready = getattr(client, "additional_command_ready", None)
+    if not callable(ready):
+        return False
+    devices = [d["device_id"] for d in getattr(coordinator, "catalog", ())
+               if str(d.get("device_id")) == binding[CONF_SOURCE_ID]]
+    return len(devices) == 1 and ready(devices[0], EXTRA_PROVIDER_COMMANDS[action]) is True
 
 
 def explicit_session_device(hass, binding):
@@ -103,12 +125,16 @@ class CommandInspection:
         if action not in COMMAND_FIELDS:
             raise ValueError("Unsupported command")
         entry_id = session.authorized_entry("command." + action)
+        if action in EXTRA_ACTIONS and (not session.permits("vehicle.read") or session.authorized_entry("vehicle.read") != entry_id):
+            raise CommandDenied("Additional command read scope unavailable")
         entry = self.hass.config_entries.async_get_entry(entry_id)
         scope = vehicle_scope(entry.data[CONF_SOURCE_ID])
         entity_id = resolve_command(self.hass, entry_id, action)
         state = self.hass.states.get(entity_id) if entity_id else None
         if state is None or not self.hass.services.has_service("button", "press"):
             raise CommandDenied("Command entity unavailable")
+        if action in EXTRA_ACTIONS and not extra_source_ready(self.hass, entry.data, action):
+            raise CommandDenied("Additional command unavailable")
         manual = explicit_command_target(self.hass, entry.data, action)
         if state.state == "unavailable" and manual is None:
             raise CommandDenied("Command entity unavailable")
@@ -136,6 +162,25 @@ class CommandInspection:
             if session.permits("command." + action) and self.check(session, action)["available"]:
                 return True
         return False
+
+    def additional_catalog(self, session):
+        """Stable logical IDs only; read and each command permission are required."""
+        if not session.permits("vehicle.read"):
+            return []
+        rows = []
+        for action in sorted(EXTRA_ACTIONS):
+            if not session.permits("command." + action):
+                continue
+            try:
+                entry_id = session.authorized_entry("command." + action)
+                if session.authorized_entry("vehicle.read") != entry_id:
+                    continue
+                if resolve_command(self.hass, entry_id, action) is None:
+                    continue
+                rows.append({"id": action, "available": self.check(session, action)["available"]})
+            except (CommandDenied, TelemetryUnavailable, SessionError, ValueError):
+                continue
+        return rows
 
     def tecel_session_independent(self, session):
         if not session.permits("vehicle.read"):

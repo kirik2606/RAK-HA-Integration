@@ -203,6 +203,8 @@ class Protocol:
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
                 if self.command_inspection is not None:
+                    result["additional_action_catalog_version"] = 1
+                    result["additional_actions"] = self.command_inspection.additional_catalog(self.session)
                     result["manual_session_actions"] = self.command_inspection.manual_session_actions(self.session)
                     result["manual_command_actions"] = self.command_inspection.manual_command_actions(self.session)
                     result["tecel_session_closed"] = self.command_inspection.session_closed(self.session)

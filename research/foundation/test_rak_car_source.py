@@ -149,6 +149,30 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
         after = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
         assert after == {**before, "rak-only:autolaunch_on": 1}
+        caps = c.call("capabilities")["result"]
+        assert caps["additional_action_catalog_version"] == 1
+        assert caps["additional_actions"] == [
+            {"id": "autolaunch_extend", "available": False},
+            {"id": "trunk_open", "available": True},
+        ], caps["additional_actions"]
+        assert not c.call("command.prepare", action="autolaunch_extend")["ok"]
+        assert not c.call("command.prepare", action="search_off")["ok"]
+        # The same registered button remains present as engine evidence changes.
+        rpm_path = "/api/states/sensor.rak_car_rak_only_rpm"
+        rpm = expect("GET", rpm_path, 200, token=admin)
+        expect("POST", rpm_path, 200, token=admin, body={"state": "850", "attributes": rpm["attributes"]})
+        assert c.call("command.check", action="autolaunch_extend")["result"]["available"]
+        offer = c.call("command.prepare", action="autolaunch_extend")["result"]["offer_id"]
+        expect("POST", rpm_path, 200, token=admin, body={"state": "0", "attributes": rpm["attributes"]})
+        assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == after
+        expect("POST", rpm_path, 200, token=admin, body={"state": "850", "attributes": rpm["attributes"]})
+        offer = c.call("command.prepare", action="autolaunch_extend")["result"]["offer_id"]
+        assert c.call("command.execute", offer_id=offer, confirm=True)["result"]["status"] == "sent"
+        assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == {
+            **after, "rak-only:autolaunch_extend": 1}
+        expect("POST", rpm_path, 200, token=admin, body={"state": "0", "attributes": rpm["attributes"]})
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     assert not expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
     assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]

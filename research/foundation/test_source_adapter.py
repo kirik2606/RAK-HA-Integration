@@ -16,6 +16,44 @@ from custom_components.rak_ha.sensor_catalog import definitions, read_catalog, c
 from custom_components.rak_ha.events import Subscription
 
 class Sources(TestCase):
+    def test_extra_action_catalog_exact_binding_and_permission(self):
+        from custom_components.rak_ha.source_commands import CommandInspection, extra_source_ready
+        from custom_components.rak_ha import EXECUTION_RUNTIME
+        binding = Binding("device", "entry", "42", "rak_car").as_data()
+        client = SimpleNamespace(provider="starline", additional_command_ready=Mock(return_value=True))
+        coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
+        hass = SimpleNamespace(data={"rak_car": {"entry": coordinator},
+                                    EXECUTION_RUNTIME: SimpleNamespace(ready=True)},
+                               config_entries=Mock(), states=Mock(), services=Mock())
+        hass.config_entries.async_get_entry.return_value = SimpleNamespace(data=binding)
+        hass.states.get.return_value = SimpleNamespace(state="2026-01-01")
+        hass.services.has_service.return_value = True
+        grants = {"vehicle.read", "command.autolaunch_extend", "command.trunk_open"}
+        session = SimpleNamespace(permits=lambda scope: scope in grants,
+                                  authorized_entry=lambda scope: "gateway")
+        inspection = CommandInspection(hass)
+        def resolve(hass, entry, action):
+            return "button.extension" if action == "autolaunch_extend" else None
+        with patch("custom_components.rak_ha.source_commands.resolve_command", side_effect=resolve):
+            self.assertEqual(inspection.additional_catalog(session),
+                             [{"id": "autolaunch_extend", "available": True}])
+            client.additional_command_ready.assert_called_with(42, "AutolaunchExtend")
+            client.additional_command_ready.return_value = False
+            self.assertEqual(inspection.additional_catalog(session),
+                             [{"id": "autolaunch_extend", "available": False}])
+            grants.remove("vehicle.read")
+            self.assertEqual(inspection.additional_catalog(session), [])
+            self.assertFalse(inspection.check(session, "autolaunch_extend")["available"])
+            grants.add("vehicle.read")
+            grants.remove("command.autolaunch_extend")
+            self.assertEqual(inspection.additional_catalog(session), [])
+        client.additional_command_ready.return_value = True
+        self.assertFalse(extra_source_ready(hass, {**binding, "source_id": "43"}, "trunk_open"))
+        self.assertFalse(extra_source_ready(hass, {**binding, "source_domain": "prizrak"}, "trunk_open"))
+        self.assertFalse(extra_source_ready(hass, binding, "start"))
+        coordinator.catalog.append({"device_id": "42"})
+        self.assertFalse(extra_source_ready(hass, binding, "trunk_open"))
+
     def test_explicit_closed_session_adapter_is_source_bound(self):
         from custom_components.rak_ha.source_commands import manual_session_target, closed_session_device, explicit_command_target
         client = SimpleNamespace(provider="prizrak", device_states={42: {"connection_state": "Disconnected"}},
