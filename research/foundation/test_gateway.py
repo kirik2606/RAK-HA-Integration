@@ -175,6 +175,9 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
             "command.guard_on", "command.guard_off", "command.start", "command.stop",
             "command.autolaunch_extend", "command.trunk_open", "command.search_on",
             "command.search_off", "command.heater_on", "command.heater_off",
+            "command.trunk_close", "command.heater_extend", "command.preheat_on", "command.preheat_off",
+            "command.fan_on", "command.fan_off", "command.video_on", "command.video_off",
+            "command.comfort_on", "command.comfort_off", "command.alarm_on", "command.alarm_off",
             "scenario.read", "scenario.create", "scenario.delete", "scenario.control",
         } and caps["scenario_management_available"]
         assert caps["additional_action_catalog_version"] == 1
