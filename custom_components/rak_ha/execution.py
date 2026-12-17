@@ -29,7 +29,7 @@ RETENTION = timedelta(days=90)
 START_RETENTION = timedelta(days=3)
 MAX_BYTES = 16 * 1024 * 1024
 ACTIONS = frozenset({"start", "stop", "guard_on", "guard_off"})
-EXTRA_ACTIONS = frozenset({"autolaunch_extend", "trunk_open", "search_on", "search_off", "heater_on", "heater_off"})
+EXTRA_ACTIONS = frozenset({"autolaunch_extend", "trunk_open", "search_on", "search_off", "heater_on", "heater_off", "trunk_close", "heater_extend", "preheat_on", "preheat_off", "fan_on", "fan_off", "video_on", "video_off", "comfort_on", "comfort_off", "alarm_on", "alarm_off"})
 MANUAL_ACTIONS = ACTIONS | EXTRA_ACTIONS
 AUTO_JOURNAL_ACTIONS = ACTIONS | {"notify"}
 JOURNAL_ACTIONS = MANUAL_ACTIONS | {"notify"}
