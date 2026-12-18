@@ -1,15 +1,6 @@
 name: Android Keystore and real HA transport
 on:
   push:
-    paths:
-      - '.github/workflows/android-client.yml'
-      - '.github/workflows/prerelease.yml'
-      - '.github/workflows/validate.yml'
-      - 'custom_components/rak_ha/**'
-      - 'research/android/**'
-      - 'research/foundation/**'
-      - 'research/lab/**'
-      - '.github/workflows/android-compatibility.yml'
   pull_request:
     paths:
       - 'custom_components/rak_ha/**'

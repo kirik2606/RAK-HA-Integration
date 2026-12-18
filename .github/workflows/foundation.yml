@@ -1,16 +1,6 @@
 name: HA foundation smoke tests
 on:
   push:
-    paths:
-      - '.github/workflows/android-client.yml'
-      - '.github/workflows/prerelease.yml'
-      - '.github/workflows/validate.yml'
-      - 'custom_components/rak_ha/**'
-      - 'research/foundation/**'
-      - 'research/release/**'
-      - 'hacs.json'
-      - 'research/native_automation/test_native.py'
-      - '.github/workflows/foundation.yml'
   pull_request:
     paths:
       - 'custom_components/rak_ha/**'
