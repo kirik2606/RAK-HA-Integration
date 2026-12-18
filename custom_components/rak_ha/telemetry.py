@@ -56,6 +56,7 @@ FIELDS = {**NUMERIC, **BINARY}
 EXTRA = {
     # Optional independent source evidence, never a scenario/safety field.
     "engine_running": Field("binary_sensor", "engine_running"),
+    "fuel_percent": Field("sensor", "fuel_percent", "%", 0, 100),
     "serial_no": Field("sensor", "serial_no", kind="text"),
     "last_update": Field("sensor", "last_update", kind="timestamp"),
     "last_device_exchange_time": Field("sensor", "last_device_exchange_time", kind="timestamp"),
@@ -81,6 +82,20 @@ DISPLAY_UNIT_FALLBACK = {
     key: field.unit for key, field in ALL_FIELDS.items()
     if field.domain == "sensor" and field.unit is not None
 }
+
+
+def display_fields(hass, binding):
+    """Expose StarLine autostart separately, only for the exact bound source."""
+    if source_domain(binding) == PRIMARY_SOURCE_DOMAIN:
+        coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+        client = getattr(coordinator, "client", None)
+        if (getattr(client, "provider", None) == "starline"
+                and sum(str(device.get("device_id")) == binding[CONF_SOURCE_ID]
+                        for device in getattr(coordinator, "catalog", ())) == 1):
+            # Keep the field present even when unavailable: clients must not
+            # replace an unknown remote-start state with unrelated RPM.
+            return {**DISPLAY_FIELDS, "remote_start": Field("binary_sensor", "remote_start")}
+    return DISPLAY_FIELDS
 
 
 def resolve_entity(hass, binding, field):
@@ -147,6 +162,20 @@ def source_observed_at(state, *, at=None):
         if observed > state.last_updated or observed > reference:
             return None
         return observed.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def source_measured_at(state, observed):
+    """Accept only a separate, timezone-aware provider field timestamp."""
+    raw = state.attributes.get("vehicle_measured_at")
+    if observed is None or not isinstance(raw, str) or not 0 < len(raw) <= 64:
+        return None
+    try:
+        measured = datetime.fromisoformat(raw)
+        if measured.tzinfo is None or measured.utcoffset() is None or measured > observed:
+            return None
+        return measured.astimezone(timezone.utc).isoformat()
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -224,6 +253,8 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
         result["quality"] = "invalid"
         return result
     result["value"] = value
+    if field_observation and display and not historical:
+        result["vehicle_measured_at"] = source_measured_at(state, observed)
     # The source may merge stale fields or map absent binary values to off.
     result["quality"] = "unverified"
     return result
@@ -247,11 +278,11 @@ class Telemetry:
         if not active_binding(self.hass, entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(entry_id)
-        fields = LOCATION if location else (DISPLAY_FIELDS if display else FIELDS)
+        fields = LOCATION if location else (display_fields(self.hass, entry.data) if display else FIELDS)
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
-            if key == "engine_running" and (source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN or entity_id is None):
+            if key in {"engine_running", "fuel_percent"} and (source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN or entity_id is None):
                 continue  # preserve the legacy wire shape for sources without this field
             result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):

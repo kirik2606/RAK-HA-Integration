@@ -313,6 +313,57 @@ class Sources(TestCase):
         self.assertEqual(result["ha_observed_at"], metadata.last_updated.isoformat())
         self.assertEqual(result["value"], "synthetic")
 
+    def test_measured_observation_is_separate_from_receipt(self):
+        field = EXTRA["engine_running"]
+        state = self.state("on", seconds=10)
+        measured = state.last_updated - timedelta(seconds=20)
+        state.attributes["vehicle_measured_at"] = measured.isoformat()
+        live = project(state, field, display=True, source="rak_car")
+        self.assertIs(live["value"], True)
+        self.assertEqual(live["ha_observed_at"], state.attributes["field_observed_at"])
+        self.assertEqual(live["vehicle_measured_at"], measured.isoformat())
+        self.assertIsNone(project(state, field, display=True, source="prizrak")["vehicle_measured_at"])
+        self.assertIsNone(project(state, field, display=True, source="rak_car",
+                                  historical=True)["vehicle_measured_at"])
+        for invalid in ("bad", "2026-01-01T10:00:00", state.last_updated.isoformat()):
+            state.attributes["vehicle_measured_at"] = invalid
+            self.assertIsNone(project(state, field, display=True, source="rak_car")["vehicle_measured_at"])
+            self.assertIs(project(state, field, display=True, source="rak_car")["value"], True)
+
+    def test_starline_wire_observes_remote_start_without_claiming_engine_status(self):
+        from custom_components.rak_ha.telemetry import Telemetry
+        binding = Binding("device", "entry", "starline_abcd", "rak_car").as_data()
+        client = SimpleNamespace(provider="starline")
+        coordinator = SimpleNamespace(client=client, catalog=[{"device_id": "starline_abcd"}])
+        hass = SimpleNamespace(data={"rak_car": {"entry": coordinator}},
+                               config_entries=Mock(), states=Mock())
+        hass.config_entries.async_get_entry.return_value = SimpleNamespace(data=binding)
+        hass.states.get.return_value = self.state("on")
+        telemetry = Telemetry(hass)
+        with patch("custom_components.rak_ha.telemetry.active_binding", return_value=True), \
+                patch("custom_components.rak_ha.telemetry.resolve_entity",
+                      side_effect=lambda _hass, _binding, field: "binary_sensor.remote" if field.suffix == "remote_start" else None):
+            fields = telemetry.snapshot("gateway", display=True)["fields"]
+            self.assertIs(fields["remote_start"]["value"], True)
+            self.assertNotIn("engine_running", fields)
+            self.assertNotIn("remote_start", telemetry.snapshot("gateway")["fields"])
+            hass.states.get.return_value = None
+            self.assertIsNone(telemetry.snapshot("gateway", display=True)["fields"]["remote_start"]["value"])
+            client.provider = "zont"
+            self.assertNotIn("remote_start", telemetry.snapshot("gateway", display=True)["fields"])
+            client.provider = "starline"
+            coordinator.catalog = [{"device_id": "starline_different"}]
+            self.assertNotIn("remote_start", telemetry.snapshot("gateway", display=True)["fields"])
+
+    def test_fuel_percent_is_distinct_from_litres_and_bounded(self):
+        field = EXTRA["fuel_percent"]
+        state = self.state("42", unit_of_measurement="%")
+        reading = project(state, field, display=True, source="rak_car")
+        self.assertEqual((reading["value"], reading["unit"]), (42, "%"))
+        self.assertIsNone(project(state, FIELDS["fuel_level"], display=True, source="rak_car")["value"])
+        state.state = "101"
+        self.assertIsNone(project(state, field, display=True, source="rak_car")["value"])
+
     def test_known_values_do_not_expire(self):
         field = FIELDS["speed"]
         for state in (self.state("12", seconds=121), self.state("12", seconds=86400),
