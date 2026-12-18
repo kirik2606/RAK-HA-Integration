@@ -32,6 +32,19 @@ jobs:
         run: |
           test "$(git -C isolated-integration rev-parse HEAD)" = "b9291bb7da454655e86076c01289f055b205621d"
           python isolated-integration/research/release/patch_telemetry_candidate_probe.py android-build .
+          # In the published dashboard the first state snapshot sets ready
+          # while the replacement session is still reading location. Wait
+          # for that separate projection too; the subsequent strict location
+          # and no-permission assertions remain unchanged.
+          python - <<'PYTHON'
+          from pathlib import Path
+          path = Path("app/src/androidTest/java/ru/rak/ha/RakPresentationProbe.java")
+          original = path.read_text()
+          anchor = "a.cloud.connectionHelp!=null&&a.cloud.connectionHelp.getVisibility()==View.GONE));"
+          assert original.count(anchor) == 1
+          assert 'coords[0]==52.0&&coords[1]==4.0' in original
+          path.write_text(original.replace(anchor, "a.cloud.connectionHelp!=null&&a.cloud.connectionHelp.getVisibility()==View.GONE&&a.cloud.mapCoordinates()!=null));"))
+          PYTHON
       - name: Build unsigned disposable Android probes
         run: |
           set -euo pipefail
