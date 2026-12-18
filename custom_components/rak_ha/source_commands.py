@@ -33,7 +33,7 @@ PROVIDER_COMMANDS = {"guard_on": "GuardOn", "guard_off": "GuardOff",
 EXTRA_PROVIDER_COMMANDS = {"autolaunch_extend": "AutolaunchExtend", "trunk_open": "TrunkOpen",
                            "search_on": "SearchOn", "search_off": "SearchOff",
                            "heater_on": "HeaterOn", "heater_off": "HeaterOff",
-                           "trunk_close": "TrunkClose", "heater_extend": "HeaterProlongate", "preheat_on": "PreHeatOn", "preheat_off": "PreHeatOff", "fan_on": "FanOn", "fan_off": "FanOff", "video_on": "VideoRecorderOn", "video_off": "VideoRecorderOff", "comfort_on": "SeasonalComfortOn", "comfort_off": "SeasonalComfortOff", "alarm_on": "AlarmOn", "alarm_off": "AlarmOff"}
+                           "trunk_close": "TrunkClose", "heater_extend": "HeaterProlongate", "preheat_on": "PreHeatOn", "preheat_off": "PreHeatOff", "fan_on": "FanOn", "fan_off": "FanOff", "video_on": "VideoRecorderOn", "video_off": "VideoRecorderOff", "comfort_on": "SeasonalComfortOn", "comfort_off": "SeasonalComfortOff", "alarm_on": "AlarmOn", "alarm_off": "AlarmOff", "siren_on": "SirenOn", "siren_off": "SirenOff", "autolaunch_combined": "AutolaunchCombined"}
 
 
 def extra_source_ready(hass, binding, action):

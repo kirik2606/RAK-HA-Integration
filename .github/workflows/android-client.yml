@@ -1,4 +1,4 @@
-name: Pinned Android RC19 client against Integration 2.0.4rc7
+name: Pinned Android RC20 client against Integration 2.0.4
 on:
   workflow_call:
 permissions:
@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: kirik2606/RAK-HA
-          ref: 1c6b573edd4c1da3546e02c6af6c9fbba349bd54
+          ref: 5326d7e90bcd601c96875399749b3f7771c671ca
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
@@ -31,6 +31,7 @@ jobs:
           source = contract.read_text()
           expected = 'require("2.0.4rc5".equals(expectedServer)||"2.0.4rc6".equals(expectedServer)||"2.0.4rc7".equals(expectedServer));'
           assert source.count(expected) == 1
+          contract.write_text(source.replace(expected, 'require("2.0.4".equals(expectedServer));'))
           path = Path("app/src/androidTest/java/ru/rak/ha/RakCarReadProbe.java")
           source = path.read_text()
           anchor = '            JSONObject summary=RakTelemetrySummary.of(caps,fields,new JSONObject(),reply);'
@@ -48,7 +49,7 @@ jobs:
       - name: Build unsigned disposable Android probes
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "1c6b573edd4c1da3546e02c6af6c9fbba349bd54"
+          test "$(git rev-parse HEAD)" = "5326d7e90bcd601c96875399749b3f7771c671ca"
           bash tests/prepare_android_route_fixture.sh
           if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
@@ -71,11 +72,11 @@ jobs:
   emulator:
     # Integration checks use debug/test APKs and no release secrets.
     needs: build
-    name: android-api-v2 (API ${{ matrix.api }}, Integration 2.0.4rc7)
+    name: android-api-v2 (API ${{ matrix.api }}, Integration 2.0.4)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      RAK_SERVER_VERSION: 2.0.4rc7
+      RAK_SERVER_VERSION: 2.0.4
       RAK_EXTRA_ACTION_CANDIDATE: "1"
     strategy:
       fail-fast: false
@@ -85,7 +86,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: kirik2606/RAK-HA
-          ref: 1c6b573edd4c1da3546e02c6af6c9fbba349bd54
+          ref: 5326d7e90bcd601c96875399749b3f7771c671ca
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -105,23 +106,27 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/rak-build/debug"
           sha256sum --check SHA256SUMS
-          test "$(cat source-sha)" = "1c6b573edd4c1da3546e02c6af6c9fbba349bd54"
+          test "$(cat source-sha)" = "5326d7e90bcd601c96875399749b3f7771c671ca"
           test "$(git -C "$GITHUB_WORKSPACE/isolated-integration" rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p "$GITHUB_WORKSPACE/app/build/outputs/apk/debug" "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug" "$RUNNER_TEMP/rak-route"
           cp app-debug.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/"
           cp app-debug-androidTest.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug/"
           cp leaf.pem leaf.key ca.pem "$RUNNER_TEMP/rak-route/"
           chmod 600 "$RUNNER_TEMP/rak-route/leaf.key"
-      - name: Verify the isolated Android test runner is pinned to the RC7 candidate
+      - name: Verify the isolated Android test runner is pinned to the stable server
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           manifest = json.loads(Path("isolated-integration/custom_components/rak_ha/manifest.json").read_text())
-          assert manifest["version"] == "2.0.4rc7"
+          assert manifest["version"] == "2.0.4"
           source = Path("tests/test_rak_api_android.py").read_text()
           assert 'assert server in ("2.0.4rc5", "2.0.4rc6", "2.0.4rc7"), "Unexpected gateway version for Android compatibility matrix"' in source
           assert 'assert (os.environ.get("RAK_EXTRA_ACTION_CANDIDATE") == "1") == (server in ("2.0.4rc6", "2.0.4rc7"))' in source
+          path = Path("tests/test_rak_api_android.py")
+          source = source.replace('server in ("2.0.4rc5", "2.0.4rc6", "2.0.4rc7")', 'server == "2.0.4"')
+          source = source.replace('server in ("2.0.4rc6", "2.0.4rc7")', 'server == "2.0.4"')
+          path.write_text(source)
           PY
       - name: Install host test dependencies
         run: python -m pip install -r isolated-integration/research/lab/requirements.txt cryptography==46.0.3

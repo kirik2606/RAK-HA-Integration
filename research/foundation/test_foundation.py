@@ -236,6 +236,7 @@ def test_native_pairing_ui(admin, ordinary, entry):
         "command_trunk_close", "command_heater_extend", "command_preheat_on", "command_preheat_off",
         "command_fan_on", "command_fan_off", "command_video_on", "command_video_off",
         "command_comfort_on", "command_comfort_off", "command_alarm_on", "command_alarm_off",
+        "command_siren_on", "command_siren_off", "command_autolaunch_combined",
         "scenario_read", "scenario_create", "scenario_delete", "scenario_control",
     }
     changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
@@ -249,6 +250,21 @@ def test_native_pairing_ui(admin, ordinary, entry):
     ) == "True"
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
+    phones = menu(admin, entry, "phones")
+    phone = submit(admin, phones, {"client": client}, OPTIONS)
+    # A legacy/restricted grant remains unchanged after reload. Explicit
+    # administrator approval upgrades only the additional manual permissions.
+    saved = next(f for f in phone["data_schema"] if f["name"] == "permissions")
+    assert set(saved["default"]) == {"vehicle_read", "vehicle_history"}
+    upgraded = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
+                                     "grant_extra": True, "revoke": False, "confirm": True}, OPTIONS)
+    assert upgraded["reason"] == "phone_saved"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes()); "
+        "c=next(iter(d['data']['clients'].values())); "
+        "print(set(c['permissions'])==set(['vehicle.read','vehicle.history','command.autolaunch_extend','command.trunk_open','command.search_on','command.search_off','command.heater_on','command.heater_off','command.trunk_close','command.heater_extend','command.preheat_on','command.preheat_off','command.fan_on','command.fan_off','command.video_on','command.video_off','command.comfort_on','command.comfort_off','command.alarm_on','command.alarm_off','command.siren_on','command.siren_off','command.autolaunch_combined']) and not c['revoked'])"
+    ) == "True"
     phones = menu(admin, entry, "phones")
     phone = submit(admin, phones, {"client": client}, OPTIONS)
     blocked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": False}, OPTIONS)

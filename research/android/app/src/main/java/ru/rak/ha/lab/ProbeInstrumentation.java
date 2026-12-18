@@ -221,7 +221,7 @@ public final class ProbeInstrumentation extends Instrumentation {
                         require(proof.getBoolean("ok") && proof.getJSONObject("result").getBoolean("authenticated"));
                         JSONObject caps = channel.ok("capabilities", null);
                         if ("full".equals(mode)) {
-                            require(caps.getJSONArray("permissions").length()==30
+                            require(caps.getJSONArray("permissions").length()==33
                                 && caps.getBoolean("scenario_management_available"));
                             java.util.Set<String> permissions=new java.util.HashSet<>();
                             org.json.JSONArray grants=caps.getJSONArray("permissions");

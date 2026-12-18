@@ -54,6 +54,50 @@ class Sources(TestCase):
         coordinator.catalog.append({"device_id": "42"})
         self.assertFalse(extra_source_ready(hass, binding, "trunk_open"))
 
+    def test_extra_permissions_update_and_catalog_parity(self):
+        from custom_components.rak_ha.config_flow import selected_permissions
+        from custom_components.rak_ha.execution import ACTIONS, EXTRA_ACTIONS
+        from custom_components.rak_ha.security_store import PERMISSIONS
+        from custom_components.rak_ha.source_commands import COMMAND_FIELDS, EXTRA_PROVIDER_COMMANDS, CommandInspection
+        from custom_components.rak_ha import EXECUTION_RUNTIME
+        self.assertEqual(set(EXTRA_PROVIDER_COMMANDS), EXTRA_ACTIONS)
+        self.assertEqual(set(COMMAND_FIELDS) - ACTIONS, EXTRA_ACTIONS)
+        self.assertTrue({"command." + key for key in EXTRA_ACTIONS} <= PERMISSIONS)
+        legacy = ["vehicle_read", "command_guard_on"]
+        self.assertEqual(set(selected_permissions(legacy)), {"vehicle.read", "command.guard_on"})
+        grants = set(selected_permissions(legacy, grant_extra=True))
+        self.assertEqual(grants, {"vehicle.read", "command.guard_on"} |
+                         {"command." + key for key in EXTRA_ACTIONS})
+        self.assertNotIn("command.guard_off", grants)
+        self.assertNotIn("vehicle.location", grants)
+        actions = {"siren_on": "SirenOn", "siren_off": "SirenOff",
+                   "autolaunch_combined": "AutolaunchCombined"}
+        binding = Binding("device", "entry", "42", "rak_car").as_data()
+        client = SimpleNamespace(provider="zont", additional_command_ready=Mock(return_value=True))
+        coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
+        hass = SimpleNamespace(data={"rak_car": {"entry": coordinator},
+                                    EXECUTION_RUNTIME: SimpleNamespace(ready=True)},
+                               config_entries=Mock(), states=Mock(), services=Mock())
+        hass.config_entries.async_get_entry.return_value = SimpleNamespace(data=binding)
+        hass.states.get.return_value = SimpleNamespace(state="2026-01-01")
+        hass.services.has_service.return_value = True
+        session = SimpleNamespace(permits=lambda scope: scope in grants,
+                                  authorized_entry=lambda scope: "gateway")
+        inspection = CommandInspection(hass)
+        with patch("custom_components.rak_ha.source_commands.resolve_command",
+                   side_effect=lambda h, e, a: "button." + a if a in actions else None):
+            self.assertEqual(inspection.additional_catalog(session),
+                             [{"id": a, "available": True} for a in sorted(actions)])
+            for command in actions.values():
+                client.additional_command_ready.assert_any_call(42, command)
+            grants.remove("command.siren_off")
+            self.assertEqual(inspection.additional_catalog(session),
+                             [{"id": a, "available": True} for a in sorted(actions) if a != "siren_off"])
+            client.additional_command_ready.return_value = False
+            self.assertTrue(all(not row["available"] for row in inspection.additional_catalog(session)))
+            grants.remove("vehicle.read")
+            self.assertEqual(inspection.additional_catalog(session), [])
+
     def test_explicit_closed_session_adapter_is_source_bound(self):
         from custom_components.rak_ha.source_commands import manual_session_target, closed_session_device, explicit_command_target
         client = SimpleNamespace(provider="prizrak", device_states={42: {"connection_state": "Disconnected"}},

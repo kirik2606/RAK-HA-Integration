@@ -57,11 +57,12 @@
       },
       "phone": {
         "title": "Phone permissions",
-        "description": "Revocation prevents the phone from reconnecting.",
+        "description": "After an update, new commands may require permission. Select individual permissions or explicitly grant all additional manual actions. No re-pairing is needed. Revocation prevents the phone from connecting.",
         "data": {
           "permissions": "Permissions",
           "revoke": "Revoke access",
-          "confirm": "Confirm change"
+          "confirm": "Confirm change",
+          "grant_extra": "Grant all additional manual actions (including previously disabled ones)"
         }
       },
       "autonomous": {
@@ -134,7 +135,10 @@
         "scenario_read": "View scenarios",
         "scenario_create": "Create scenarios",
         "scenario_delete": "Delete scenarios",
-        "scenario_control": "Enable and disable scenarios"
+        "scenario_control": "Enable and disable scenarios",
+        "command_siren_on": "Siren on",
+        "command_siren_off": "Siren off",
+        "command_autolaunch_combined": "Combined engine and heater start"
       }
     }
   },

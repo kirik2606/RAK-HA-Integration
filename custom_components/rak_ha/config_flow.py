@@ -18,6 +18,7 @@ from .native_management import ensure_management
 from .scenario_ownership import OwnershipError
 from .qr_form import invitation_schema, invitation_text
 from .security_store import PERMISSIONS, SecurityStorageError
+from .execution import EXTRA_ACTIONS
 
 from .addresses import valid_address
 from .network_policy import trusted_admin_context
@@ -31,8 +32,13 @@ from .const import SOURCE_DOMAINS
 PERMISSION_OPTIONS = {permission.replace(".", "_"): permission for permission in PERMISSIONS}
 
 
-def selected_permissions(values):
-    return [PERMISSION_OPTIONS[value] for value in values]
+def selected_permissions(values, *, grant_extra=False):
+    selected = {PERMISSION_OPTIONS[value] for value in values}
+    # Never infer new grants from legacy permissions. Only an explicit,
+    # confirmed administrator choice adds the complete manual catalog.
+    if grant_extra is True:
+        selected.update("command." + action for action in EXTRA_ACTIONS)
+    return sorted(selected)
 
 
 def address_fields(defaults=None):
@@ -351,12 +357,14 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         ok = await runtime.async_revoke(client_id, entry_id)
                     else:
                         ok = await runtime.async_change_permissions(
-                            client_id, entry_id, selected_permissions(user_input.get("permissions", [])))
+                            client_id, entry_id, selected_permissions(user_input.get("permissions", []),
+                                grant_extra=user_input.get("grant_extra", False)))
                 except SecurityStorageError:
                     return self.async_abort(reason="security_unavailable")
                 return self.async_abort(reason="phone_saved" if ok else "phone_unavailable")
         return self.async_show_form(step_id="phone", errors=errors, data_schema=probatio.Schema({
             probatio.Required("permissions", default=[p.replace(".", "_") for p in clients[client_id]]): self._permissions(),
+            probatio.Optional("grant_extra", default=False): selector.BooleanSelector(),
             probatio.Required("revoke", default=False): selector.BooleanSelector(),
             probatio.Required("confirm", default=False): selector.BooleanSelector(),
         }))
