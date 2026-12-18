@@ -21,6 +21,7 @@ async def async_setup_entry(hass, entry):
             ("binary_sensor", "guard", "on", None),
             ("binary_sensor", "central_lock", "off", None),
             ("binary_sensor", "ignition", "off", None),
+            ("binary_sensor", "engine_running", "off", None),
             ("sensor", "future_metric", "42", None),
             ("sensor", "heater_state", "Off", None),
             ("sensor", "gps_satellites", "6", None),

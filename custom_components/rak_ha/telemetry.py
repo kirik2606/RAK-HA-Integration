@@ -54,6 +54,8 @@ FIELDS = {**NUMERIC, **BINARY}
 # Additional Prizrak 1.0.3 sensors, explicitly read-only. They never enter
 # the approved scenario field lists or the strict automatic safety snapshot.
 EXTRA = {
+    # Optional independent source evidence, never a scenario/safety field.
+    "engine_running": Field("binary_sensor", "engine_running"),
     "serial_no": Field("sensor", "serial_no", kind="text"),
     "last_update": Field("sensor", "last_update", kind="timestamp"),
     "last_device_exchange_time": Field("sensor", "last_device_exchange_time", kind="timestamp"),
@@ -249,6 +251,8 @@ class Telemetry:
         result = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
+            if key == "engine_running" and (source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN or entity_id is None):
+                continue  # preserve the legacy wire shape for sources without this field
             result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):

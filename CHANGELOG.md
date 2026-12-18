@@ -1,3 +1,7 @@
+# 2.0.5
+
+- Expose the optional source-declared engine_running observation separately from RPM over the existing read-only HTTPS telemetry API. Preserve per-field receipt time and legacy source compatibility.
+
 # 2.0.4
 
 - Дополнительные ручные команды: сирена и комбинированный запуск при поддержке источником.

@@ -64,6 +64,18 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert fields["battery_voltage"]["value"] == 13.1
         assert fields["battery_voltage"]["quality"] == "unverified"
         assert fields["battery_voltage"]["vehicle_measured_at"] is None
+        # A separate engine transition must reach the client even when RPM has not changed.
+        engine_path = "/api/states/binary_sensor.rak_car_rak_only_engine_running"
+        engine = expect("GET", engine_path, 200, token=admin)
+        assert fields["engine_running"]["value"] is False
+        rpm_before = fields["rpm"]
+        attrs = {**engine["attributes"], "field_observed_at": datetime.now(timezone.utc).isoformat()}
+        expect("POST", engine_path, 200, token=admin, body={"state": "on", "attributes": attrs})
+        updated = c.call("vehicle.state")["result"]["fields"]
+        assert updated["engine_running"]["value"] is True
+        assert updated["engine_running"]["ha_observed_at"] == attrs["field_observed_at"]
+        assert updated["rpm"] == rpm_before
+        fields = updated
         assert c.call("capabilities")["result"]["sensor_catalog_version"] == 1
         extended = c.call("vehicle.state_extended")["result"]
         assert extended["sensor_catalog_version"] == 1
