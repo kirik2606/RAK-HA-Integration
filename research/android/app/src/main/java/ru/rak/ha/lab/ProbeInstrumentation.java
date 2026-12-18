@@ -229,7 +229,7 @@ public final class ProbeInstrumentation extends Instrumentation {
                             java.util.Set<String> expected = new java.util.HashSet<>(java.util.Arrays.asList(
                                 "vehicle.read","vehicle.history","vehicle.events","vehicle.location",
                                 "scenario.read","scenario.create","scenario.delete","scenario.control"));
-                            for(String action:new String[]{"guard_on","guard_off","start","stop","autolaunch_extend","trunk_open","search_on","search_off","heater_on","heater_off","trunk_close","heater_extend","preheat_on","preheat_off","fan_on","fan_off","video_on","video_off","comfort_on","comfort_off","alarm_on","alarm_off"})
+                            for(String action:new String[]{"guard_on","guard_off","start","stop","autolaunch_extend","trunk_open","search_on","search_off","heater_on","heater_off","trunk_close","heater_extend","preheat_on","preheat_off","fan_on","fan_off","video_on","video_off","comfort_on","comfort_off","alarm_on","alarm_off","siren_on","siren_off","autolaunch_combined"})
                                 expected.add("command."+action);
                             require(permissions.equals(expected));
                             require(caps.getInt("additional_action_catalog_version")==1
