@@ -1,0 +1,133 @@
+name: Promote exactly tested RAK HA Integration 2.0.7
+on:
+  push:
+    branches: ['release-promote/gateway-2.0.7-bbeee693']
+    paths: ['.github/workflows/promote-gateway-2.0.7-bbeee693.yml']
+permissions: {}
+concurrency:
+  group: rak-ha-integration-immutable-promotion-2.0.7
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release-promote/gateway-2.0.7-bbeee693' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: kirik2606/RAK-HA-Integration
+      TARGET: bbeee693090ecaadf8ed94c8e935512bb23e8ab3
+      TAG: v2.0.7
+      PREVIOUS: v2.0.6
+      RUN_ID: '50484498081'
+      ART_ID: '17308269781'
+      WRAPPER: 5a13a1c8618dc73f7a4a74b84c60c084497b942fd289ae5ac985d7a4e1793a4e
+      INNER: 48c985ba1a46dfe9f2ef7627b7df6eeb97f1be007c23ed0ea3b264a7f9fc9f6d
+      NOTES_BLOB: 68db1e8bb11176bdc268d3a0b2da84719a0cc1f1
+      CAR: kirik2606/RAK-Car-Integration
+      CAR_TARGET: 0dd3c27c3d7d8b17e452d773012a6a6d574a44e2
+      CAR_TAG: v2.0.5
+      CAR_SHA: 89694b7d8519a0b946fa31e21db5844710d996929eec039de3ba8a7eedf50d0f
+    steps:
+      - name: Verify coordinated stable Car, exact CI artifacts and pinned notes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          require_absent() {
+            local http
+            http="$(curl -sS -o /dev/null --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1")"
+            test "$http" = 404
+          }
+
+          verify_car() {
+            test "$(gh api "repos/$CAR/git/ref/tags/$CAR_TAG" --jq .object.sha)" = "$CAR_TARGET"
+            gh api "repos/$CAR/releases/latest" | jq -e --arg tag "$CAR_TAG" '
+              .tag_name == $tag and (.draft | not) and (.prerelease | not)
+              and ([.assets[].name] | sort) == ["rak_car.zip", "rak_car.zip.sha256"]
+            ' >/dev/null
+          }
+
+          verify_gateway() {
+            test "$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$TARGET"
+            gh api "repos/$REPO/releases/tags/$TAG" | jq -e --arg tag "$TAG" '
+              .tag_name == $tag and (.draft | not) and (.prerelease | not)
+              and ([.assets[].name] | sort) == ["rak_ha-2.0.7.zip", "rak_ha-2.0.7.zip.sha256"]
+            ' >/dev/null
+            test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$TAG"
+            local check
+            check="$(mktemp -d "$RUNNER_TEMP/rak-verified-release.XXXXXX")"
+            gh release download "$TAG" --repo "$REPO" --pattern 'rak_ha-2.0.7.zip' --pattern 'rak_ha-2.0.7.zip.sha256' --dir "$check"
+            (cd "$check"; test "$(cat rak_ha-2.0.7.zip.sha256)" = "$INNER  rak_ha-2.0.7.zip"; sha256sum -c rak_ha-2.0.7.zip.sha256)
+          }
+
+          verify_car
+          latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name)"
+          if [[ "$latest" == "$TAG" ]]; then
+            verify_gateway
+            echo "Exact stable release already exists; no changes made."
+            exit 0
+          fi
+          test "$latest" = "$PREVIOUS"
+          require_absent "repos/$REPO/git/ref/tags/$TAG"
+          require_absent "repos/$REPO/releases/tags/$TAG"
+
+          # All four verified audit workflows ran on exactly the target Git object.
+          for check_run in "$RUN_ID" 50484498110 50484498106 50484498132; do
+            gh api "repos/$REPO/actions/runs/$check_run" | jq -e --arg commit "$TARGET" --arg repo "$REPO" '
+              .head_sha == $commit and .head_branch == "audit/sol-autostart-gateway-2.0.7"
+              and .head_repository.full_name == $repo and .event == "push"
+              and .status == "completed" and .conclusion == "success"
+            ' >/dev/null
+          done
+          gh api "repos/$REPO/actions/artifacts/$ART_ID" | jq -e --arg commit "$TARGET" --arg digest "sha256:$WRAPPER" --arg run "$RUN_ID" '
+            .workflow_run.head_sha == $commit and (.workflow_run.id | tostring) == $run
+            and .name == ("rak-ha-gateway-2.0.7-validated-" + $commit)
+            and .digest == $digest and (.expired | not)
+          ' >/dev/null
+
+          cd "$RUNNER_TEMP"
+          mkdir -p car-readback
+          gh release download "$CAR_TAG" --repo "$CAR" --pattern 'rak_car.zip' --pattern 'rak_car.zip.sha256' --dir car-readback
+          (cd car-readback; test "$(cat rak_car.zip.sha256)" = "$CAR_SHA  rak_car.zip"; sha256sum -c rak_car.zip.sha256)
+          gh api "repos/$REPO/actions/artifacts/$ART_ID/zip" > candidate.zip
+          test "$(sha256sum candidate.zip | cut -d ' ' -f1)" = "$WRAPPER"
+          python3 - <<'PY'
+          from hashlib import sha256
+          from io import BytesIO
+          import json, os
+          from pathlib import Path
+          import zipfile
+          name = "rak_ha-2.0.7.zip"
+          sidecar_name = name + ".sha256"
+          with zipfile.ZipFile("candidate.zip") as outer:
+              assert sorted(outer.namelist()) == [name, sidecar_name]
+              assert outer.testzip() is None
+              bits = outer.read(name)
+              sidecar = outer.read(sidecar_name)
+          expected = os.environ["INNER"]
+          assert sha256(bits).hexdigest() == expected
+          assert sidecar == (expected + "  " + name + "\n").encode("ascii")
+          prefix = "custom_components/rak_ha/"
+          with zipfile.ZipFile(BytesIO(bits)) as inner:
+              assert inner.testzip() is None and len(inner.namelist()) == 46
+              assert all(n.startswith(prefix) and ".." not in n.split("/") for n in inner.namelist())
+              manifest = json.loads(inner.read(prefix + "manifest.json"))
+              assert manifest["domain"] == "rak_ha"
+              assert type(manifest["version"]) is str and manifest["version"] == "2.0.7"
+          Path(name).write_bytes(bits)
+          Path(sidecar_name).write_bytes(sidecar)
+          PY
+
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/docs/RELEASE_2.0.7.md?ref=$TARGET" > release-notes.md
+          test -s release-notes.md
+          test "$(git hash-object release-notes.md)" = "$NOTES_BLOB"
+
+          verify_car
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
+          require_absent "repos/$REPO/git/ref/tags/$TAG"
+          require_absent "repos/$REPO/releases/tags/$TAG"
+          gh release create "$TAG" --repo "$REPO" --target "$TARGET" --title 'RAK HA Integration 2.0.7' --notes-file release-notes.md --latest=true rak_ha-2.0.7.zip rak_ha-2.0.7.zip.sha256
+          verify_gateway
