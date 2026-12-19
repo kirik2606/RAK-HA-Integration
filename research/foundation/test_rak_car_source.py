@@ -238,6 +238,15 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == {
             **after, "rak-only:gateway_extension": 1}
         expect("POST", rpm_path, 200, token=admin, body={"state": "0", "attributes": rpm["attributes"]})
+        assert c.call("capabilities")["result"]["vehicle_refresh_available"] is True
+        stable_fields = c.call("vehicle.state")["result"]["fields"]
+        before_refresh = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
+        assert c.call("vehicle.refresh")["result"] == {"status": "accepted"}
+        assert c.call("vehicle.refresh")["result"] == {"status": "deferred"}
+        assert c.call("vehicle.state")["result"]["fields"] == stable_fields
+        assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == {
+            **before_refresh, "rak-only:telemetry_refresh": 1}
+        print("PASS: exact scoped telemetry refresh, one adapter call and no fake freshness", flush=True)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     assert not expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
     assert expect("GET", "/api/diagnostics/config_entry/" + legacy_entry, 200, token=admin)["data"]["binding_available"]

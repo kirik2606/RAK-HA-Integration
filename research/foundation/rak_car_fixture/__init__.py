@@ -83,7 +83,20 @@ async def async_setup_entry(hass, entry):
             counts[key] = counts.get(key, 0) + 1
             return True
 
+    def vehicle_refresh_supported(source):
+        return source == "rak-only"
+
+    async def request_vehicle_refresh(source, authorize):
+        if not vehicle_refresh_supported(source) or authorize() is not True:
+            return "unavailable"
+        counts = hass.data.setdefault("rak_ha_foundation_lab.presses", {})
+        key = source + ":telemetry_refresh"
+        counts[key] = counts.get(key, 0) + 1
+        return "accepted"
+
     hass.data.setdefault("rak_car", {})[entry.entry_id] = SimpleNamespace(
+        vehicle_refresh_supported=vehicle_refresh_supported,
+        async_request_vehicle_refresh=request_vehicle_refresh,
         client=SimpleNamespace(provider="fixture", additional_command_ready=additional_ready,
                                send_gateway_extension=send_gateway_extension),
         catalog=[{"device_id": value} for value in ("synthetic-a", "synthetic-b", "rak-only")])

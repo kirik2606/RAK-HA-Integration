@@ -29,6 +29,7 @@ _OPERATIONS = {
     "capabilities": set(),
     "vehicle.state": set(),
     "vehicle.state_extended": set(),
+    "vehicle.refresh": set(),
     "vehicle.location": set(),
     "vehicle.history": {"field", "start", "end"},
     "vehicle.subscribe": {"scope"},
@@ -114,9 +115,10 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False, vehicle_refresh=None):
         self.pairing = pairing
         self.telemetry = telemetry
+        self.vehicle_refresh = vehicle_refresh
         self.history = history
         self.journal = journal
         self.scenarios = scenarios
@@ -197,6 +199,9 @@ class Protocol:
                     self.scenarios(self.session, permission) is not None
                     for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
                     if self.session.permits(permission))
+                result["vehicle_refresh_available"] = (
+                    self.vehicle_refresh is not None and self.session.permits("vehicle.read")
+                    and self.vehicle_refresh.available(self.session))
                 result["sensor_catalog_version"] = SENSOR_CATALOG_VERSION if result["vehicle_data_available"] else 0
                 result["scenario_schema_version"] = SCHEMA_VERSION
                 result["scenarios_available"] = self.autonomous_available(self.session)
@@ -235,6 +240,11 @@ class Protocol:
                 self.session.authorized_entry("vehicle.read")
                 if location:
                     self.session.authorized_entry("vehicle.location")
+            elif op == "vehicle.refresh":
+                self.session.authorized_entry("vehicle.read")
+                status = (await self.vehicle_refresh.request(self.session)
+                          if self.vehicle_refresh is not None else "unavailable")
+                result = {"status": status}
             elif op == "vehicle.history":
                 entry_id = self.session.authorized_entry("vehicle.history")
                 key = request["field"]

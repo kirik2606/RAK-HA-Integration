@@ -4,7 +4,8 @@ import base64
 import json
 import ssl
 import unittest
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -57,6 +58,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                                       permissions=["vehicle.read"])
         await self.connect(qr)
         self.assertFalse((await self.call("capabilities"))["ok"])
+        self.assertFalse((await self.call("vehicle.refresh"))["ok"])
         begin = (await self.call("pair.begin", invitation_id=qr["invitation_id"],
                                 invitation=qr["invitation"], public_key=b64(self.public)))["result"]
         channel = base64.urlsafe_b64decode(begin["channel"] + "=" * (-len(begin["channel"]) % 4))
@@ -77,8 +79,19 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caps["permissions"], ["vehicle.read"])
         self.assertFalse(caps["commands_available"])
         self.assertFalse(caps["vehicle_data_available"])
+        self.assertFalse(caps["vehicle_refresh_available"])
+        self.assertEqual((await self.call("vehicle.refresh"))["result"], {"status": "unavailable"})
+        refresh = SimpleNamespace(available=Mock(return_value=True), request=AsyncMock(return_value="accepted"))
+        self.protocol.vehicle_refresh = refresh
+        self.assertTrue((await self.call("capabilities"))["result"]["vehicle_refresh_available"])
+        self.assertEqual((await self.call("vehicle.refresh"))["result"], {"status": "accepted"})
+        refresh.request.assert_awaited_once_with(self.protocol.session)
         await self.store.async_change_permissions(client, "car-a", [])
-        self.assertEqual((await self.call("capabilities"))["result"]["permissions"], [])
+        caps = (await self.call("capabilities"))["result"]
+        self.assertEqual(caps["permissions"], [])
+        self.assertFalse(caps["vehicle_refresh_available"])
+        self.assertFalse((await self.call("vehicle.refresh"))["ok"])
+        refresh.request.assert_awaited_once()
         await self.store.async_revoke(client, "car-a")
         self.assertFalse((await self.call("capabilities"))["ok"])
         self.assertFalse((await self.login(client))["ok"])
@@ -136,6 +149,24 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 decode_request(json.dumps({"id": 1, "op": op}).encode("ascii"))
         with self.assertRaises(ProtocolError):
             await self.protocol.dispatch(b'{"id":99,"op":"homeassistant.restart"}')
+
+
+    async def test_refresh_operation_has_no_target_arguments(self):
+        raw = b'{"id":1,"op":"vehicle.refresh"}'
+        self.assertEqual(decode_request(raw), {"id": 1, "op": "vehicle.refresh"})
+        for key in ("entry_id", "device_id", "entity_id", "service", "provider", "scope"):
+            with self.assertRaises(ProtocolError):
+                decode_request(json.dumps({"id": 1, "op": "vehicle.refresh", key: "foreign"}).encode("ascii"))
+
+    async def test_refresh_replay_is_not_resent(self):
+        refresh = SimpleNamespace(request=AsyncMock(return_value="accepted"))
+        gateway = Protocol(self.pairing, self.store, self.binding, vehicle_refresh=refresh)
+        gateway.session = Mock()
+        raw = b'{"id":1,"op":"vehicle.refresh"}'
+        self.assertEqual((await gateway.dispatch(raw))["result"], {"status": "accepted"})
+        with self.assertRaises(ProtocolError):
+            await gateway.dispatch(raw)
+        refresh.request.assert_awaited_once()
 
     async def test_duplicate_fields_and_extra_fields(self):
         for raw in (b'{"id":1,"id":2,"op":"capabilities"}',

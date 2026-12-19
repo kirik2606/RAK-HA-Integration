@@ -637,5 +637,130 @@ class GatewayExtension(IsolatedAsyncioTestCase):
                 self.coordinator.client = bound
                 self.hass.states.get.return_value.state = "2026-01-01"
 
+
+class GatewayRefresh(IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import AsyncMock
+        from custom_components.rak_ha.refresh import VehicleRefresh
+        self.AsyncMock = AsyncMock
+        self.allowed = {"a": True, "b": True}
+        self.bindings = {"a": Binding("device-a", "entry-a", "42", "rak_car").as_data(),
+                         "b": Binding("device-b", "entry-b", "43", "rak_car").as_data()}
+        self.coordinators = {
+            "entry-a": SimpleNamespace(catalog=[{"device_id": 42}, {"device_id": 99}],
+                                       vehicle_refresh_supported=Mock(return_value=True)),
+            "entry-b": SimpleNamespace(catalog=[{"device_id": 43}],
+                                       vehicle_refresh_supported=Mock(return_value=True)),
+        }
+        self.reads = []
+
+        async def accepted(device, authorize):
+            if authorize() is not True:
+                return "unavailable"
+            self.reads.append(device)
+            return "accepted"
+
+        for coordinator in self.coordinators.values():
+            coordinator.async_request_vehicle_refresh = AsyncMock(side_effect=accepted)
+        self.hass = SimpleNamespace(
+            data={"rak_car": self.coordinators},
+            config_entries=SimpleNamespace(async_get_entry=lambda key: SimpleNamespace(data=self.bindings[key])))
+        valid = patch("custom_components.rak_ha.refresh.active_binding",
+                      side_effect=lambda hass, key: self.allowed[key])
+        valid.start()
+        self.addCleanup(valid.stop)
+        self.now = 10
+        self.refresh = VehicleRefresh(self.hass, clock=lambda: self.now)
+
+    def session(self, key, *, grants=None):
+        from custom_components.rak_ha.sessions import SessionError
+        grants = {"vehicle.read"} if grants is None else grants
+
+        def authorized(permission):
+            if permission not in grants:
+                raise SessionError("denied")
+            return key
+
+        return SimpleNamespace(authorized_entry=authorized)
+
+    async def test_old_source_and_other_scope_do_not_call_any_adapter(self):
+        from custom_components.rak_ha.sessions import SessionError
+        with self.assertRaises(SessionError):
+            await self.refresh.request(self.session("a", grants={"vehicle.location", "command.start"}))
+        self.assertFalse(self.refresh.available(self.session("a", grants={"vehicle.location"})))
+        del self.coordinators["entry-a"].async_request_vehicle_refresh
+        self.assertFalse(self.refresh.available(self.session("a")))
+        self.assertEqual(await self.refresh.request(self.session("a")), "unavailable")
+        self.coordinators["entry-b"].async_request_vehicle_refresh.assert_not_called()
+        self.assertEqual(self.reads, [])
+
+    async def test_cross_session_throttle_only_targets_its_own_vehicle(self):
+        seen, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(device, authorize):
+            seen.set()
+            await release.wait()
+            self.assertIs(authorize(), True)
+            self.reads.append(device)
+            return "accepted"
+
+        adapter = self.coordinators["entry-a"].async_request_vehicle_refresh
+        adapter.side_effect = hold
+        first = asyncio.create_task(self.refresh.request(self.session("a")))
+        try:
+            await asyncio.wait_for(seen.wait(), 1)
+            self.assertEqual(await self.refresh.request(self.session("a")), "deferred")
+            self.assertEqual(await self.refresh.request(self.session("b")), "accepted")
+        finally:
+            release.set()
+            self.assertEqual(await first, "accepted")
+        self.assertEqual(await self.refresh.request(self.session("a")), "deferred")
+        self.assertEqual(self.reads, [43, 42])
+        adapter.assert_awaited_once()
+        self.now += 60
+        adapter.side_effect = None
+        adapter.return_value = "reused"
+        self.assertEqual(await self.refresh.request(self.session("a")), "reused")
+
+    async def test_accepted_task_cannot_read_after_local_authority_changes(self):
+        coordinator = self.coordinators["entry-a"]
+        for reason in ("revoke", "rebind", "replace"):
+            with self.subTest(reason=reason):
+                grants = {"vehicle.read"}
+                callbacks = []
+
+                async def schedule(device, authorize):
+                    self.assertEqual(device, 42)
+                    callbacks.append(authorize)
+                    return "accepted"
+
+                coordinator.async_request_vehicle_refresh.side_effect = schedule
+                self.assertEqual(await self.refresh.request(self.session("a", grants=grants)), "accepted")
+                authorize, = callbacks
+                self.assertIs(authorize(), True)
+                if reason == "revoke":
+                    grants.clear()
+                elif reason == "rebind":
+                    self.bindings["a"] = Binding("device-b", "entry-b", "43", "rak_car").as_data()
+                else:
+                    self.coordinators["entry-a"] = SimpleNamespace(**vars(coordinator))
+                self.assertIs(authorize(), False)
+                self.bindings["a"] = Binding("device-a", "entry-a", "42", "rak_car").as_data()
+                self.coordinators["entry-a"] = coordinator
+                self.now += 60
+
+    async def test_ambiguous_source_and_raw_provider_failures_are_not_exported(self):
+        coordinator = self.coordinators["entry-a"]
+        coordinator.catalog.append({"device_id": "42"})
+        self.assertEqual(await self.refresh.request(self.session("a")), "unavailable")
+        coordinator.async_request_vehicle_refresh.assert_not_called()
+        coordinator.catalog.pop()
+        coordinator.async_request_vehicle_refresh.side_effect = RuntimeError("opaque provider response")
+        self.assertEqual(await self.refresh.request(self.session("a")), "unavailable")
+        self.now += 60
+        coordinator.async_request_vehicle_refresh.side_effect = None
+        coordinator.async_request_vehicle_refresh.return_value = "private_provider_html"
+        self.assertEqual(await self.refresh.request(self.session("a")), "unavailable")
+
 if __name__ == "__main__":
     main()
