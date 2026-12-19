@@ -1,8 +1,11 @@
 """Extend only the pinned Android test harness and its disposable HA fixture."""
 import argparse
+import os
 from pathlib import Path
 
-VER = "2.0.6rc1"
+VER = os.environ.get("RAK_SERVER_VERSION", "2.0.6rc1")
+if VER not in {"2.0.6rc1", "2.0.6"}:
+    raise ValueError("Unsupported gateway revision for the telemetry probe")
 
 
 def replace(path, anchor, value):
