@@ -1,4 +1,5 @@
 """Synthetic public HA entity contract of rak_car rc.6; disposable CI only."""
+from asyncio import Lock
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -71,8 +72,20 @@ async def async_setup_entry(hass, entry):
             return True
         rpm = hass.states.get("sensor.rak_car_rak_only_rpm")
         return command == "AutolaunchExtend" and rpm is not None and rpm.state == "850"
+    extension_lock = Lock()
+
+    async def send_gateway_extension(source, authorize):
+        async with extension_lock:
+            if not additional_ready(source, "AutolaunchExtend") or authorize() is not True:
+                return False
+            counts = hass.data.setdefault("rak_ha_foundation_lab.presses", {})
+            key = source + ":gateway_extension"
+            counts[key] = counts.get(key, 0) + 1
+            return True
+
     hass.data.setdefault("rak_car", {})[entry.entry_id] = SimpleNamespace(
-        client=SimpleNamespace(provider="fixture", additional_command_ready=additional_ready),
+        client=SimpleNamespace(provider="fixture", additional_command_ready=additional_ready,
+                               send_gateway_extension=send_gateway_extension),
         catalog=[{"device_id": value} for value in ("synthetic-a", "synthetic-b", "rak-only")])
     await hass.config_entries.async_forward_entry_setups(entry, ["button"])
     return True

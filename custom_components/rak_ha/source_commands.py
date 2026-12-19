@@ -50,6 +50,21 @@ def extra_source_ready(hass, binding, action):
     return len(devices) == 1 and ready(devices[0], EXTRA_PROVIDER_COMMANDS[action]) is True
 
 
+def _gateway_extension_target(hass, binding):
+    """Existing registered Extend action only, routed into the bound provider lock."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
+        return None
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    client = getattr(coordinator, "client", None)
+    send = getattr(client, "send_gateway_extension", None)
+    if not callable(send):
+        return None
+    devices = [d["device_id"] for d in getattr(coordinator, "catalog", ())
+               if str(d.get("device_id")) == binding[CONF_SOURCE_ID]]
+    # Capture client identity as well as the callable (which might be shared).
+    return (id(client), devices[0], send) if len(devices) == 1 else None
+
+
 def explicit_session_device(hass, binding):
     """Resolve the same explicit manual route across Connected/Disconnected."""
     if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
@@ -122,7 +137,7 @@ class CommandInspection:
         self.executor = None
         self.session = None
 
-    def _target(self, session, action):
+    def _target(self, session, action, *, extension_readiness=True):
         if action not in COMMAND_FIELDS:
             raise ValueError("Unsupported command")
         entry_id = session.authorized_entry("command." + action)
@@ -134,11 +149,19 @@ class CommandInspection:
         state = self.hass.states.get(entity_id) if entity_id else None
         if state is None or not self.hass.services.has_service("button", "press"):
             raise CommandDenied("Command entity unavailable")
-        if action in EXTRA_ACTIONS and not extra_source_ready(self.hass, entry.data, action):
+        if (action in EXTRA_ACTIONS and (action != "autolaunch_extend" or extension_readiness)
+                and not extra_source_ready(self.hass, entry.data, action)):
             raise CommandDenied("Additional command unavailable")
-        manual = explicit_command_target(self.hass, entry.data, action)
-        if state.state == "unavailable" and manual is None:
-            raise CommandDenied("Command entity unavailable")
+        if action == "autolaunch_extend":
+            manual = _gateway_extension_target(self.hass, entry.data)
+            # Older RAK Car versions do not have the guarded adapter. Never
+            # fall back to their native HA button for an Android Extend.
+            if manual is None or state.state == "unavailable":
+                raise CommandDenied("Guarded extension unavailable")
+        else:
+            manual = explicit_command_target(self.hass, entry.data, action)
+            if state.state == "unavailable" and manual is None:
+                raise CommandDenied("Command entity unavailable")
         return scope, entity_id, manual
 
     def _ledger(self):
@@ -246,9 +269,10 @@ class CommandInspection:
         self.reset()
         self.session = session
 
-        def authorize(owner, expected_scope, operation):
+        def authorize(owner, expected_scope, operation, *, extension_readiness=True):
             try:
-                current_scope, current_entity, current_manual = self._target(session, operation)
+                current_scope, current_entity, current_manual = self._target(
+                    session, operation, extension_readiness=extension_readiness)
                 return (owner == session.connection_id and current_scope == expected_scope
                         and current_entity == entity and current_manual == manual
                         and self.hass.data.get(EXECUTION_RUNTIME) is ledger and ledger.ready)
@@ -261,6 +285,18 @@ class CommandInspection:
             current_scope, entity_id, current_manual = self._target(session, operation)
             if current_scope != expected_scope or entity_id != entity or current_manual != manual:
                 raise CommandDenied
+            if operation == "autolaunch_extend":
+                _client_identity, device, extension = current_manual
+
+                def locked_authorize():
+                    # Car owns the live timing predicate under its I/O lock.
+                    # Reassert only exact local authority/identity here, not
+                    # lock-sensitive provider readiness and not another I/O.
+                    return (self.session is session and authorize(
+                        session.connection_id, expected_scope, operation,
+                        extension_readiness=False))
+
+                return await extension(device, locked_authorize) is True
             if current_manual is not None:
                 client, device, command = current_manual
                 return await client.send_manual_command(device, command) is True

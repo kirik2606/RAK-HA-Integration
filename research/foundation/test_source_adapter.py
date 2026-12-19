@@ -20,7 +20,8 @@ class Sources(TestCase):
         from custom_components.rak_ha.source_commands import CommandInspection, extra_source_ready
         from custom_components.rak_ha import EXECUTION_RUNTIME
         binding = Binding("device", "entry", "42", "rak_car").as_data()
-        client = SimpleNamespace(provider="starline", additional_command_ready=Mock(return_value=True))
+        client = SimpleNamespace(provider="starline", additional_command_ready=Mock(return_value=True),
+                                 send_gateway_extension=Mock())
         coordinator = SimpleNamespace(client=client, catalog=[{"device_id": 42}])
         hass = SimpleNamespace(data={"rak_car": {"entry": coordinator},
                                     EXECUTION_RUNTIME: SimpleNamespace(ready=True)},
@@ -542,6 +543,99 @@ class SubscriptionExpiry(IsolatedAsyncioTestCase):
                 self.assertEqual(result["kind"], "idle")
                 self.assertEqual((await subscription.next())["kind"], "idle")
         subscription.close()
+
+
+class GatewayExtension(IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import AsyncMock
+        from custom_components.rak_ha import EXECUTION_RUNTIME
+        from custom_components.rak_ha.sessions import SessionError
+        from custom_components.rak_ha.source_commands import CommandInspection
+        self.grants = {"vehicle.read", "command.autolaunch_extend", "command.trunk_open"}
+        self.client = SimpleNamespace(provider="starline",
+                                      additional_command_ready=Mock(return_value=True))
+        self.coordinator = SimpleNamespace(client=self.client, catalog=[{"device_id": 42}])
+        self.ledger = SimpleNamespace(ready=True, async_reserve_manual=AsyncMock(return_value="attempt"),
+                                      async_finish=AsyncMock())
+        self.hass = SimpleNamespace(data={"rak_car": {"entry": self.coordinator}, EXECUTION_RUNTIME: self.ledger},
+                                    config_entries=Mock(), states=Mock(), services=Mock(async_call=AsyncMock()))
+        self.hass.config_entries.async_get_entry.return_value = SimpleNamespace(
+            data=Binding("device", "entry", "42", "rak_car").as_data())
+        self.hass.states.get.return_value = SimpleNamespace(state="2026-01-01")
+        self.hass.services.has_service.return_value = True
+
+        def allowed(permission):
+            if permission not in self.grants:
+                raise SessionError("denied")
+            return "gateway"
+
+        self.session = SimpleNamespace(permits=lambda permission: permission in self.grants,
+                                       authorized_entry=allowed, connection_id="session")
+        self.inspection = CommandInspection(self.hass)
+        resolver = patch("custom_components.rak_ha.source_commands.resolve_command",
+                         side_effect=lambda hass, entry, action: "button." + action)
+        resolver.start()
+        self.addCleanup(resolver.stop)
+
+    def test_old_car_extension_has_no_native_fallback(self):
+        result = self.inspection.check(self.session, "autolaunch_extend")
+        self.assertFalse(result["available"])
+        self.assertTrue(self.inspection.check(self.session, "trunk_open")["available"])
+
+    async def test_exact_extension_uses_single_adapter_never_native_button(self):
+        from unittest.mock import AsyncMock
+        from custom_components.rak_ha.commands import CommandDenied
+
+        async def send(device, authorize):
+            self.assertEqual(device, 42)
+            # A cached preflight predicate may read false once provider lock is held.
+            self.client.additional_command_ready.return_value = False
+            self.assertIs(authorize(), True)
+            return True
+
+        self.client.send_gateway_extension = AsyncMock(side_effect=send)
+        offer = self.inspection.prepare(self.session, "autolaunch_extend")["offer_id"]
+        result = await self.inspection.execute(self.session, offer)
+        self.assertEqual(result["status"], "sent")
+        self.client.send_gateway_extension.assert_awaited_once()
+        self.hass.services.async_call.assert_not_called()
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+
+    async def test_waiting_adapter_revalidates_exact_grant_and_binding(self):
+        from unittest.mock import AsyncMock
+        from custom_components.rak_ha.commands import CommandDenied
+        for change in ("grant", "device", "replacement", "unavailable"):
+            with self.subTest(change=change):
+                bound = self.client
+                checked = []
+
+                async def send(device, authorize):
+                    await asyncio.sleep(0)
+                    if change == "grant":
+                        self.grants.remove("vehicle.read")
+                    elif change == "device":
+                        self.coordinator.catalog = [{"device_id": 43}]
+                    elif change == "replacement":
+                        self.coordinator.client = SimpleNamespace(**vars(bound))
+                    else:
+                        self.hass.states.get.return_value.state = "unavailable"
+                    checked.append(authorize())
+                    return False
+
+                self.client.send_gateway_extension = AsyncMock(side_effect=send)
+                offer = self.inspection.prepare(self.session, "autolaunch_extend")["offer_id"]
+                result = await self.inspection.execute(self.session, offer)
+                self.assertEqual(result["status"], "unknown")
+                self.assertEqual(checked, [False])
+                self.client.send_gateway_extension.assert_awaited_once()
+                self.hass.services.async_call.assert_not_called()
+                with self.assertRaises(CommandDenied):
+                    await self.inspection.execute(self.session, offer)
+                self.grants.add("vehicle.read")
+                self.coordinator.catalog = [{"device_id": 42}]
+                self.coordinator.client = bound
+                self.hass.states.get.return_value.state = "2026-01-01"
 
 if __name__ == "__main__":
     main()

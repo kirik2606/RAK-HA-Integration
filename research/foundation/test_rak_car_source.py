@@ -236,7 +236,7 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert c.call("command.execute", offer_id=offer, confirm=True)["result"]["status"] == "sent"
         assert not c.call("command.execute", offer_id=offer, confirm=True)["ok"]
         assert ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"] == {
-            **after, "rak-only:autolaunch_extend": 1}
+            **after, "rak-only:gateway_extension": 1}
         expect("POST", rpm_path, 200, token=admin, body={"state": "0", "attributes": rpm["attributes"]})
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)
     assert not expect("GET", "/api/diagnostics/config_entry/" + entry, 200, token=admin)["data"]["binding_available"]
