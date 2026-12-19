@@ -1,4 +1,5 @@
 """Read-only, allowlisted HA telemetry. Never establishes command safety."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
 from datetime import datetime, timezone
@@ -22,6 +23,8 @@ class Field:
     minimum: float | None = None
     maximum: float | None = None
     kind: str = "number"
+    choices: frozenset[str] | None = None
+    observation_only: bool = False
 
 
 # Fixed compatibility mapping. No user-supplied entity names or attributes.
@@ -71,6 +74,31 @@ EXTRA = {
 DISPLAY_FIELDS = {**FIELDS, **EXTRA}
 ALL_FIELDS = {**DISPLAY_FIELDS, **LOCATION}
 
+# Normalized, current display-only RAK Car observations. The entity suffix
+# remote_start is retained; the original wire key is a StarLine-only alias
+# because published Android uses its mere presence to switch command semantics.
+AUTOSTART_DISPLAY_FIELDS = {
+    "remote_start_session": Field("binary_sensor", "remote_start", observation_only=True),
+    "program_neutral": Field("binary_sensor", "program_neutral", observation_only=True),
+    "remote_start_remaining_seconds": Field("sensor", "remote_start_remaining_seconds",
+                                            "s", 0, 86400, "integer", observation_only=True),
+    "remote_start_remaining_minutes": Field("sensor", "remote_start_remaining_minutes",
+                                            "min", 0, 1440, "integer", observation_only=True),
+    "remote_start_until": Field("sensor", "remote_start_until",
+                                kind="timestamp", observation_only=True),
+    "remote_start_readiness": Field("sensor", "remote_start_readiness", kind="text",
+                                    choices=frozenset({"ready", "blocked", "unknown"}),
+                                    observation_only=True),
+    "remote_start_reason": Field("sensor", "remote_start_reason", kind="text",
+                                 choices=frozenset({"program_neutral_required", "provider_disabled",
+                                                    "engine_start_not_configured"}),
+                                 observation_only=True),
+}
+LEGACY_STARLINE_AUTOSTART = Field("binary_sensor", "remote_start")
+AUTOSTART_RESERVED_FIELDS = frozenset(
+    {*AUTOSTART_DISPLAY_FIELDS, *(field.suffix for field in AUTOSTART_DISPLAY_FIELDS.values())}
+)
+
 # Prizrak 1.0.3 const.SENSOR_TYPES declares these native units, but its
 # sensor.py sets _attr_unit_of_measurement instead of _attr_native_unit_of_measurement.
 # HA 2026.12 can therefore omit the unit entirely. Only exact registered
@@ -85,21 +113,25 @@ DISPLAY_UNIT_FALLBACK = {
 
 
 def display_fields(hass, binding):
-    """Expose StarLine autostart separately, only for the exact bound source."""
-    if source_domain(binding) == PRIMARY_SOURCE_DOMAIN:
-        coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
-        client = getattr(coordinator, "client", None)
-        if (getattr(client, "provider", None) == "starline"
-                and sum(str(device.get("device_id")) == binding[CONF_SOURCE_ID]
-                        for device in getattr(coordinator, "catalog", ())) == 1):
-            # Keep the field present even when unavailable: clients must not
-            # replace an unknown remote-start state with unrelated RPM.
-            return {**DISPLAY_FIELDS, "remote_start": Field("binary_sensor", "remote_start")}
-    return DISPLAY_FIELDS
-
-
-def resolve_entity(hass, binding, field):
+    """Select read-only extensions by exact source registration, not current values."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
+        return DISPLAY_FIELDS
     registry = er.async_get(hass)
+    fields = {**DISPLAY_FIELDS, **{
+        key: field for key, field in AUTOSTART_DISPLAY_FIELDS.items()
+        if _registered_entity(registry, binding, field) is not None
+    }}
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    client = getattr(coordinator, "client", None)
+    if (getattr(client, "provider", None) == "starline"
+            and sum(isinstance(device, Mapping) and str(device.get("device_id")) == binding[CONF_SOURCE_ID]
+                    for device in (getattr(coordinator, "catalog", None) or ())) == 1):
+        # Also keep the placeholder on older Car versions without an entity.
+        fields["remote_start"] = LEGACY_STARLINE_AUTOSTART
+    return fields
+
+
+def _registered_entity(registry, binding, field):
     domain = source_domain(binding)
     if domain is None:
         return None
@@ -108,13 +140,21 @@ def resolve_entity(hass, binding, field):
     if entity_id is None:
         return None
     item = registry.async_get(entity_id)
-    if (item is None or item.disabled_by is not None
-            or item.platform != domain or item.unique_id != unique_id
+    if (item is None or item.platform != domain or item.unique_id != unique_id
             or item.device_id != binding[CONF_DEVICE_ID]
             or item.config_entry_id != binding[CONF_SOURCE_ENTRY]
             or item.domain != field.domain):
         return None
-    return entity_id
+    return entity_id, item
+
+
+def resolve_entity(hass, binding, field):
+    if source_domain(binding) is None:
+        return None
+    registered = _registered_entity(er.async_get(hass), binding, field)
+    if registered is None or registered[1].disabled_by is not None:
+        return None
+    return registered[0]
 
 
 def normalized_number(raw, actual_unit, field):
@@ -200,7 +240,8 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
               "ha_observed_at": None, "vehicle_measured_at": None}
-    if state is None:
+    if state is None or (field.observation_only and
+                         (not display or historical or source != PRIMARY_SOURCE_DOMAIN)):
         return result
     # Recorder keeps its HA state-change timestamps for ordering and paging.
     # A live RAK Car field instead reports its own validated receipt timestamp.
@@ -241,6 +282,8 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
                     raise ValueError
                 value = instant.astimezone(timezone.utc).isoformat()
             else:
+                if field.choices is not None and raw not in field.choices:
+                    raise ValueError
                 value = raw
         else:
             actual_unit = state.attributes.get("unit_of_measurement")
@@ -249,6 +292,10 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
                     and field.suffix in DISPLAY_UNIT_FALLBACK):
                 actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
             value = normalized_number(raw, actual_unit, field)
+            if field.kind == "integer":
+                if not value.is_integer():
+                    raise ValueError
+                value = int(value)
     except (ValueError, TypeError, OverflowError):
         result["quality"] = "invalid"
         return result
@@ -256,7 +303,8 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     if field_observation and display and not historical:
         result["vehicle_measured_at"] = source_measured_at(state, observed)
     # The source may merge stale fields or map absent binary values to off.
-    result["quality"] = "unverified"
+    result["quality"] = ("stale" if field.observation_only and state.attributes.get("last_known") is True
+                         else "unverified")
     return result
 
 

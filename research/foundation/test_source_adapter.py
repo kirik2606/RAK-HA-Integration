@@ -138,7 +138,9 @@ class Sources(TestCase):
                     "bad": row("bad", "unsupported"),
                     "bad_key!": row("bad"),
                     "unknown_unit": row("unknown_unit", "percent"),
-                    "future_ev": row("ev_battery_level_Kwhr")}
+                    "future_ev": row("ev_battery_level_Kwhr"),
+                    "remote_start_remaining_seconds": row("arbitrary_source_path"),
+                    "remote_start_reason": row("arbitrary_source_text", "text")}
         allowed = definitions(declared, {}, location=False)
         self.assertEqual(set(allowed), {"future_metric", "unknown_unit", "future_ev"})
         self.assertEqual(allowed["unknown_unit"][1].unit, "%")
@@ -341,6 +343,7 @@ class Sources(TestCase):
         hass.states.get.return_value = self.state("on")
         telemetry = Telemetry(hass)
         with patch("custom_components.rak_ha.telemetry.active_binding", return_value=True), \
+                patch("custom_components.rak_ha.telemetry.er.async_get", return_value=Mock()), \
                 patch("custom_components.rak_ha.telemetry.resolve_entity",
                       side_effect=lambda _hass, _binding, field: "binary_sensor.remote" if field.suffix == "remote_start" else None):
             fields = telemetry.snapshot("gateway", display=True)["fields"]
@@ -354,6 +357,102 @@ class Sources(TestCase):
             client.provider = "starline"
             coordinator.catalog = [{"device_id": "starline_different"}]
             self.assertNotIn("remote_start", telemetry.snapshot("gateway", display=True)["fields"])
+
+
+    def test_autostart_registry_projection_and_legacy_alias(self):
+        from custom_components.rak_ha.telemetry import Telemetry
+
+        binding = Binding("device", "entry", "42", "rak_car").as_data()
+        client = SimpleNamespace(provider="zont")
+        coordinator = SimpleNamespace(client=client, catalog=[{"device_id": "42"}])
+        hass = SimpleNamespace(data={"rak_car": {"entry": coordinator}}, config_entries=Mock(), states=Mock())
+        hass.config_entries.async_get_entry.return_value = SimpleNamespace(data=binding)
+        session = self.state("on", unit_of_measurement=None)
+        deadline = self.state("2026-01-01T04:05:06+03:00", unit_of_measurement=None)
+        foreign = self.state("off", unit_of_measurement=None)
+        entries = {
+            "binary_sensor.session": SimpleNamespace(disabled_by=None, platform="rak_car", domain="binary_sensor",
+                unique_id="rak_car_42_remote_start", device_id="device", config_entry_id="entry"),
+            "sensor.deadline": SimpleNamespace(disabled_by=None, platform="rak_car", domain="sensor",
+                unique_id="rak_car_42_remote_start_until", device_id="device", config_entry_id="entry"),
+            "binary_sensor.foreign": SimpleNamespace(disabled_by=None, platform="rak_car", domain="binary_sensor",
+                unique_id="rak_car_42_program_neutral", device_id="wrong-device", config_entry_id="entry"),
+        }
+        reg = SimpleNamespace(async_get=entries.get, async_get_entity_id=lambda domain, platform, unique_id:
+            next((key for key, entry in entries.items()
+                  if (entry.domain, entry.platform, entry.unique_id) == (domain, platform, unique_id)), None))
+        hass.states.get.side_effect = {
+            "binary_sensor.session": session, "sensor.deadline": deadline, "binary_sensor.foreign": foreign,
+        }.get
+        with patch("custom_components.rak_ha.telemetry.active_binding", return_value=True), \
+                patch("custom_components.rak_ha.telemetry.er.async_get", return_value=reg):
+            telemetry = Telemetry(hass)
+            fields = telemetry.snapshot("gateway", display=True)["fields"]
+            self.assertIs(fields["remote_start_session"]["value"], True)
+            self.assertEqual(fields["remote_start_until"]["value"], "2026-01-01T01:05:06+00:00")
+            self.assertNotIn("remote_start", fields)  # v5.4.5 legacy behavior only on StarLine
+            self.assertNotIn("program_neutral", fields)
+            self.assertNotIn("remote_start_readiness", fields)
+            self.assertNotIn("remote_start_session", telemetry.snapshot("gateway")["fields"])
+            self.assertNotIn("remote_start_session", telemetry.snapshot("gateway", location=True)["fields"])
+            session.state = "unavailable"
+            unavailable = telemetry.snapshot("gateway", display=True)["fields"]["remote_start_session"]
+            self.assertIsNone(unavailable["value"])
+            self.assertEqual(unavailable["quality"], "unavailable")
+            entries["binary_sensor.session"].disabled_by = "user"
+            disabled = telemetry.snapshot("gateway", display=True)["fields"]["remote_start_session"]
+            self.assertIsNone(disabled["value"])
+            self.assertIsNone(disabled["ha_observed_at"])
+            session.state = "off"
+            entries["binary_sensor.session"].disabled_by = None
+            client.provider = "starline"
+            fields = telemetry.snapshot("gateway", display=True)["fields"]
+            self.assertIs(fields["remote_start"]["value"], False)
+            self.assertEqual(fields["remote_start_session"], fields["remote_start"])
+            entries["binary_sensor.session"].device_id = "foreign"
+            fields = telemetry.snapshot("gateway", display=True)["fields"]
+            self.assertNotIn("remote_start_session", fields)
+            self.assertIsNone(fields["remote_start"]["value"])  # legacy placeholder, never foreign data
+
+    def test_autostart_fields_keep_quality_units_and_distinct_receipt(self):
+        from custom_components.rak_ha.telemetry import AUTOSTART_DISPLAY_FIELDS
+
+        seconds = AUTOSTART_DISPLAY_FIELDS["remote_start_remaining_seconds"]
+        minutes = AUTOSTART_DISPLAY_FIELDS["remote_start_remaining_minutes"]
+        first = self.state("520", unit_of_measurement="s")
+        # A provider session timestamp can stay fixed while its countdown changes.
+        # The source supplies a new receipt, but no per-field physical timestamp.
+        second = self.state("496", unit_of_measurement="s")
+        for raw, state in ((520, first), (496, second)):
+            read = project(state, seconds, display=True, source="rak_car")
+            self.assertEqual(read["value"], raw)
+            self.assertIs(type(read["value"]), int)
+            self.assertEqual(read["unit"], "s")
+            self.assertEqual(read["ha_observed_at"], state.attributes["field_observed_at"])
+            self.assertIsNone(read["vehicle_measured_at"])
+        first.last_updated += timedelta(seconds=1)
+        self.assertEqual(project(first, seconds, display=True, source="rak_car")["ha_observed_at"],
+                         first.attributes["field_observed_at"])
+        second.attributes.update(quality="stale", last_known=True)
+        self.assertEqual(project(second, seconds, display=True, source="rak_car")["quality"], "stale")
+        self.assertEqual(project(second, seconds, display=True, source="rak_car")["value"], 496)
+        read = project(self.state("19", unit_of_measurement="min"), minutes, display=True, source="rak_car")
+        self.assertEqual((read["value"], read["unit"]), (19, "min"))
+        for raw, unit in (("19", "min"), ("23", None), ("19.5", "s"), ("-1", "s"), ("86401", "s")):
+            reading = project(self.state(raw, unit_of_measurement=unit), seconds, display=True, source="rak_car")
+            self.assertEqual(reading["quality"], "invalid")
+            self.assertIsNone(reading["value"])
+        for raw, key in (("Park", "remote_start_readiness"), ("synthetic-private-text", "remote_start_reason"),
+                         ("2026-01-01T00:00:00", "remote_start_until")):
+            reading = project(self.state(raw), AUTOSTART_DISPLAY_FIELDS[key], display=True, source="rak_car")
+            self.assertEqual(reading["quality"], "invalid")
+            self.assertIsNone(reading["value"])
+        readiness = AUTOSTART_DISPLAY_FIELDS["remote_start_readiness"]
+        self.assertEqual(project(self.state("blocked"), readiness, display=True, source="rak_car")["value"],
+                         "blocked")
+        self.assertIsNone(project(self.state("unknown"), readiness, display=True, source="rak_car")["value"])
+        self.assertIsNone(project(first, seconds, display=True, source="prizrak")["value"])
+        self.assertIsNone(project(first, seconds, display=True, source="rak_car", historical=True)["value"])
 
     def test_fuel_percent_is_distinct_from_litres_and_bounded(self):
         field = EXTRA["fuel_percent"]

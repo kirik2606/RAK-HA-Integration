@@ -64,6 +64,14 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert fields["battery_voltage"]["value"] == 13.1
         assert fields["battery_voltage"]["quality"] == "unverified"
         assert fields["battery_voltage"]["vehicle_measured_at"] is None
+        assert fields["remote_start_session"]["value"] is False
+        assert fields["program_neutral"]["value"] is False
+        assert fields["remote_start_readiness"]["value"] == "blocked"
+        assert fields["remote_start_reason"]["value"] == "program_neutral_required"
+        assert fields["remote_start_remaining_seconds"]["value"] == 0
+        assert "remote_start" not in fields  # preserve legacy non-StarLine behavior
+        assert "remote_start_remaining_minutes" not in fields  # other bound vehicle only
+        assert "remote_start_until" not in fields
         # A separate engine transition must reach the client even when RPM has not changed.
         engine_path = "/api/states/binary_sensor.rak_car_rak_only_engine_running"
         engine = expect("GET", engine_path, 200, token=admin)
@@ -147,6 +155,51 @@ def test_rak_car_source(admin, legacy_entry, legacy_label):
         assert delta["fields"]["battery_voltage"]["value"] == 13.1
         assert delta["fields"]["battery_voltage"]["ha_observed_at"] == stale["field_observed_at"]
         assert c.call("vehicle.state")["result"]["fields"]["battery_voltage"]["quality"] == "unverified"
+
+        # Real gateway registry and event projection, synthetic source only.
+        # The timer can tick without a new vehicle measurement timestamp.
+        session_path = "/api/states/binary_sensor.rak_car_rak_only_remote_start"
+        seconds_path = "/api/states/sensor.rak_car_rak_only_remote_start_remaining_seconds"
+        base_session = expect("GET", session_path, 200, token=admin)["attributes"]
+        base_seconds = expect("GET", seconds_path, 200, token=admin)["attributes"]
+        observed = datetime.now(timezone.utc).isoformat()
+        expect("POST", session_path, 200, token=admin,
+               body={"state": "on", "attributes": {**base_session, "field_observed_at": observed}})
+        expect("POST", seconds_path, 200, token=admin,
+               body={"state": "520", "attributes": {**base_seconds, "field_observed_at": observed}})
+        autostart = c.call("vehicle.events")["result"]
+        assert autostart["kind"] == "delta"
+        assert autostart["fields"]["remote_start_session"]["value"] is True
+        assert autostart["fields"]["remote_start_remaining_seconds"]["value"] == 520
+        assert "engine_running" not in autostart["fields"]
+        assert "rpm" not in autostart["fields"]
+        observed = datetime.now(timezone.utc).isoformat()
+        expect("POST", seconds_path, 200, token=admin,
+               body={"state": "496", "attributes": {**base_seconds, "field_observed_at": observed}})
+        tick = c.call("vehicle.events")["result"]
+        assert tick["sequence"] == autostart["sequence"] + 1
+        assert tick["fields"] == {"remote_start_remaining_seconds": {
+            "value": 496, "unit": "s", "quality": "unverified",
+            "ha_observed_at": observed, "vehicle_measured_at": None}}
+        # Cache publication or unrelated HA attributes do not renew it.
+        expect("POST", seconds_path, 200, token=admin,
+               body={"state": "496", "attributes": {**base_seconds, "field_observed_at": observed,
+                                                      "synthetic_other": True}})
+        assert c.call("vehicle.events")["result"]["kind"] == "idle"
+        expect("POST", seconds_path, 200, token=admin,
+               body={"state": "496", "attributes": {**base_seconds, "field_observed_at": observed,
+                                                      "quality": "stale", "last_known": True}})
+        stale_timer = c.call("vehicle.events")["result"]["fields"]["remote_start_remaining_seconds"]
+        assert stale_timer["ha_observed_at"] == observed and stale_timer["quality"] == "stale"
+        expect("POST", seconds_path, 200, token=admin,
+               body={"state": "unavailable", "attributes": {**base_seconds, "field_observed_at": observed}})
+        unavailable_timer = c.call("vehicle.events")["result"]["fields"]["remote_start_remaining_seconds"]
+        assert unavailable_timer["value"] is None and unavailable_timer["quality"] == "unavailable"
+        assert c.call("vehicle.state")["result"]["fields"]["remote_start_remaining_seconds"] == unavailable_timer
+        assert not c.call("vehicle.history", field="remote_start_remaining_seconds",
+                          start=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat(),
+                          end=datetime.now(timezone.utc).isoformat())["ok"]
+
         spec = {"name": "Synthetic RAK Car", "trigger": {"type": "time", "at": "08:00", "weekdays": [0]},
                 "conditions": {"field": "battery_voltage", "operator": "gt", "value": 12},
                 "action": "guard_on"}

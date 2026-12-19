@@ -31,6 +31,16 @@ async def async_setup_entry(hass, entry):
         )
         if value == "synthetic-a":
             readings += (("sensor", "foreign_metric", "17", None),)
+        elif value == "synthetic-b":
+            readings += (("sensor", "remote_start_remaining_minutes", "18", "min"),)
+        elif value == "rak-only":
+            readings += (
+                ("binary_sensor", "remote_start", "off", None),
+                ("binary_sensor", "program_neutral", "off", None),
+                ("sensor", "remote_start_remaining_seconds", "0", "s"),
+                ("sensor", "remote_start_readiness", "blocked", None),
+                ("sensor", "remote_start_reason", "program_neutral_required", None),
+            )
         for domain, suffix, raw, unit in readings:
             entity = entities.async_get_or_create(
                 domain, "rak_car", f"rak_car_{value}_{suffix}",
