@@ -482,9 +482,16 @@ class Telemetry:
                 for key in ("remote_start_readiness", "remote_start_reason"):
                     if key in result:
                         result[key] = project(None, fields[key])
-        if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
-            for key in ("latitude", "longitude"):
-                result[key]["value"] = None
-                if result[key]["quality"] == "unverified":
-                    result[key]["quality"] = "unavailable"
+        if location:
+            pair = (result["latitude"], result["longitude"])
+            # Source SDKs may merge independent partial fixes. Two explicit
+            # different measurement instants do not describe one map point.
+            # Do not compare HA receipt times: legacy sources and sequential
+            # publication of one real fix need not share them.
+            measured = {row["vehicle_measured_at"] for row in pair} - {None}
+            if len(measured) > 1 or any(row["value"] is None for row in pair):
+                for row in pair:
+                    row["value"] = None
+                    if row["quality"] == "unverified":
+                        row["quality"] = "unavailable"
         return {"fields": result, "safety_evidence_available": False}

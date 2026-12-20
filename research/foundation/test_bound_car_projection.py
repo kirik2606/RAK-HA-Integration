@@ -17,6 +17,7 @@ from custom_components.rak_car.provider_clients import PandoraClient, StarlineCl
 from custom_components.rak_car.provider_model import (
     pandora_state, starline_status, starline_timer_sample, zont_state,
 )
+from custom_components.rak_ha.events import Subscription
 from custom_components.rak_ha.telemetry import Telemetry
 from custom_components.rak_ha.vehicles import Binding
 
@@ -60,7 +61,7 @@ class SourceProjection(IsolatedAsyncioTestCase):
             ("sensor", RakCarSensor, SENSOR_TYPES), ("binary_sensor", RakCarBinarySensor, BINARY_SENSOR_TYPES),
         ):
             for field, info in fields.items():
-                if field not in {"ignition", "engine_running", "remote_start", "remote_start_phase",
+                if field not in {"latitude", "longitude", "ignition", "engine_running", "remote_start", "remote_start_phase",
                                  "program_neutral", "remote_start_readiness", "remote_start_reason",
                                  "remote_start_until", "remote_start_remaining_seconds",
                                  "remote_start_remaining_minutes"}:
@@ -150,6 +151,52 @@ class SourceProjection(IsolatedAsyncioTestCase):
         self.assertIs(fields["engine_running"]["value"], True)
         self.assertEqual((fields["remote_start_remaining_seconds"]["value"],
                           fields["remote_start_remaining_seconds"]["unit"]), (520, "s"))
+
+    async def test_pandora_location_never_joins_two_known_different_measurements(self):
+        client, key = self.external(PandoraClient, "pandora")
+        stamp = int(time()) - 60
+        state = SimpleNamespace(is_online=True, latitude=51.0, longitude=4.0, fuel=None,
+                                bit_state=None, last_updated={"latitude": stamp, "longitude": stamp})
+        provider = SimpleNamespace(state=state)
+
+        def coordinates():
+            self.publish(client, key, pandora_state(provider, None), provider_record=provider)
+            self.coordinator._flush(key)  # Simulate the end of HA's slow-field coalescing interval.
+            self.state(key)
+            fields = self.telemetry.snapshot("gateway", display=True, location=True)["fields"]
+            return [fields[k] for k in ("latitude", "longitude")]
+
+        pair = coordinates()
+        self.assertEqual([r["value"] for r in pair], [51.0, 4.0])
+        self.assertIsNotNone(pair[0]["vehicle_measured_at"])
+        binding_patch = patch("custom_components.rak_ha.events.active_binding", return_value=True)
+        binding_patch.start()
+        self.addCleanup(binding_patch.stop)
+        subscription = Subscription(self.hass, self.telemetry,
+                                    SimpleNamespace(authorized_entry=lambda _: "gateway"), "location")
+        self.addCleanup(subscription.close)
+        state.latitude = 52.0
+        state.last_updated["latitude"] += 30
+        pair = coordinates()
+        self.assertNotEqual(pair[0]["vehicle_measured_at"], pair[1]["vehicle_measured_at"])
+        self.assertEqual([r["value"] for r in pair], [None, None])
+        self.assertEqual([r["quality"] for r in pair], ["unavailable", "unavailable"])
+        await self.hass.async_block_till_done()
+        delta = await subscription.next()
+        self.assertEqual((delta["kind"], delta["sequence"]), ("delta", 1))
+        self.assertEqual([delta["fields"][k]["value"] for k in ("latitude", "longitude")], [None, None])
+        state.longitude = 5.0
+        state.last_updated["longitude"] = state.last_updated["latitude"]
+        self.assertEqual([r["value"] for r in coordinates()], [52.0, 5.0])
+        await self.hass.async_block_till_done()
+        delta = await subscription.next()
+        self.assertEqual((delta["kind"], delta["sequence"]), ("delta", 2))
+        self.assertEqual([delta["fields"][k]["value"] for k in ("latitude", "longitude")], [52.0, 5.0])
+        state.latitude, state.longitude = 53.0, 6.0
+        state.last_updated.clear()
+        pair = coordinates()
+        self.assertEqual([r["vehicle_measured_at"] for r in pair], [None, None])
+        self.assertEqual([r["value"] for r in pair], [53.0, 6.0])
 
     async def test_pandora_wire_never_treats_minutes_as_seconds(self):
         client, key = self.external(PandoraClient, "pandora")
