@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.helpers import entity_registry as er
 
@@ -79,6 +79,9 @@ ALL_FIELDS = {**DISPLAY_FIELDS, **LOCATION}
 # because published Android uses its mere presence to switch command semantics.
 AUTOSTART_DISPLAY_FIELDS = {
     "remote_start_session": Field("binary_sensor", "remote_start", observation_only=True),
+    "remote_start_phase": Field("sensor", "remote_start_phase", kind="text",
+                                choices=frozenset({"off", "starting", "on"}),
+                                observation_only=True),
     "program_neutral": Field("binary_sensor", "program_neutral", observation_only=True),
     "remote_start_remaining_seconds": Field("sensor", "remote_start_remaining_seconds",
                                             "s", 0, 86400, "integer", observation_only=True),
@@ -112,6 +115,37 @@ DISPLAY_UNIT_FALLBACK = {
 }
 
 
+AUTOSTART_PHASE_FRESHNESS = timedelta(seconds=120)
+
+
+def phase_provider(client):
+    provider = getattr(client, "provider", None)
+    if provider is None and getattr(client, "tecel_autostart_phase_supported", False) is True:
+        return "prizrak"  # Native Tecel does not declare a generic provider attribute.
+    return provider
+
+
+def phase_car_client(hass, binding):
+    """Find a native phase-capable adapter of the bound entry."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
+        return None
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    client = getattr(coordinator, "client", None)
+    return client if phase_provider(client) in {"prizrak", "zont"} else None
+
+
+def exact_phase_source(hass, binding):
+    """Match only the supported native RAK Car source and exact catalog device."""
+    client = phase_car_client(hass, binding)
+    if client is None:
+        return None
+    coordinator = hass.data[PRIMARY_SOURCE_DOMAIN][binding[CONF_SOURCE_ENTRY]]
+    devices = [row["device_id"] for row in (getattr(coordinator, "catalog", None) or ())
+               if isinstance(row, Mapping) and type(row.get("device_id")) in (str, int)
+               and str(row["device_id"]) == binding[CONF_SOURCE_ID]]
+    return (client, devices[0]) if len(devices) == 1 else None
+
+
 def display_fields(hass, binding):
     """Select read-only extensions by exact source registration, not current values."""
     if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
@@ -119,8 +153,12 @@ def display_fields(hass, binding):
     registry = er.async_get(hass)
     fields = {**DISPLAY_FIELDS, **{
         key: field for key, field in AUTOSTART_DISPLAY_FIELDS.items()
-        if _registered_entity(registry, binding, field) is not None
+        if key != "remote_start_phase" and _registered_entity(registry, binding, field) is not None
     }}
+    phase = AUTOSTART_DISPLAY_FIELDS["remote_start_phase"]
+    if ("remote_start_session" in fields and exact_phase_source(hass, binding) is not None
+            and _registered_entity(registry, binding, phase) is not None):
+        fields["remote_start_phase"] = phase
     coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
     client = getattr(coordinator, "client", None)
     if (getattr(client, "provider", None) == "starline"
@@ -308,6 +346,85 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     return result
 
 
+def phase_registered(hass, binding):
+    """Detect the versioned pair independently of the current sensor values."""
+    if exact_phase_source(hass, binding) is None:
+        return False
+    registry = er.async_get(hass)
+    return all(_registered_entity(registry, binding, AUTOSTART_DISPLAY_FIELDS[key]) is not None
+               for key in ("remote_start_phase", "remote_start_session"))
+
+
+def _phase_pair(phase, mode, now):
+    # Both rows must come from the same observation. An HA update by itself
+    # never refreshes it, and an unknown mode with no receipt proves nothing.
+    phase_at = source_observed_at(phase, at=now)
+    mode_at = source_observed_at(mode, at=now)
+    if phase_at is None or phase_at != mode_at:
+        return None, False
+    expected = {"off": "off", "starting": "unknown", "on": "on"}
+    if phase.state not in expected or mode.state != expected[phase.state]:
+        return None, False
+    def current(row):
+        quality = row.attributes.get("quality")
+        return (row.attributes.get("last_known") is False
+                and (quality == "unverified" or (row.state == "unknown" and quality == "unknown")))
+
+    def retained(row):
+        return row.attributes.get("quality") == "stale" and row.attributes.get("last_known") is True
+
+    last_off = phase.state == "off" and all(current(row) or retained(row) for row in (phase, mode))
+    if not all(current(row) for row in (phase, mode)) or now - phase_at >= AUTOSTART_PHASE_FRESHNESS:
+        return None, last_off
+    return phase.state, last_off
+
+
+def _autostart_state(hass, binding, key):
+    entity = resolve_entity(hass, binding, AUTOSTART_DISPLAY_FIELDS[key])
+    return hass.states.get(entity) if entity else None
+
+
+def _zont_explicit_block(readiness, reason, now):
+    # The source supplies a negative capability only. The text pair must
+    # come from the same observation to avoid clearing or reusing one half.
+    seen = source_observed_at(readiness, at=now)
+    return (seen is not None and seen == source_observed_at(reason, at=now)
+            and now - seen < AUTOSTART_PHASE_FRESHNESS
+            and all(row.attributes.get("quality") == "unverified"
+                    and row.attributes.get("last_known") is False for row in (readiness, reason))
+            and readiness.state == "blocked"
+            and reason.state in {"provider_disabled", "engine_start_not_configured"})
+
+
+def phase_command(hass, binding, action, *, tecel_adapter=False):
+    """Restrict the existing transport; not an authority or a new command."""
+    target = exact_phase_source(hass, binding)
+    if target is None:
+        return False
+    tecel = phase_provider(target[0]) == "prizrak"
+    now = datetime.now(timezone.utc)
+    if not tecel and action == "start" and _zont_explicit_block(
+            _autostart_state(hass, binding, "remote_start_readiness"),
+            _autostart_state(hass, binding, "remote_start_reason"), now):
+        return False
+    if not phase_registered(hass, binding):
+        # Before HA creates the entities use the new Tecel send-time guard.
+        return action == "start" if tecel_adapter else True
+    phase_state = _autostart_state(hass, binding, "remote_start_phase")
+    mode_state = _autostart_state(hass, binding, "remote_start_session")
+    phase, last_off = _phase_pair(phase_state, mode_state, now)
+    if action == "stop":
+        return phase == "on"
+    if not tecel:
+        return phase == "off"
+    # With no vendor observation the new Car adapter may still admit a
+    # Start based on separate engine evidence. Never bypass a concrete
+    # conflicting pair, and never rely on a button fallback.
+    adapter_owns_missing = tecel_adapter and all(
+        row is None or row.state in ("unknown", "unavailable") for row in (phase_state, mode_state))
+    return last_off or adapter_owns_missing
+
+
 class Telemetry:
     def __init__(self, hass):
         self.hass = hass
@@ -328,11 +445,33 @@ class Telemetry:
         entry = self.hass.config_entries.async_get_entry(entry_id)
         fields = LOCATION if location else (display_fields(self.hass, entry.data) if display else FIELDS)
         result = {}
+        states = {}
         for key, field in fields.items():
             entity_id = resolve_entity(self.hass, entry.data, field)
             if key in {"engine_running", "fuel_percent"} and (source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN or entity_id is None):
                 continue  # preserve the legacy wire shape for sources without this field
-            result[key] = project(self.hass.states.get(entity_id) if entity_id else None, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
+            state = self.hass.states.get(entity_id) if entity_id else None
+            if key in ("remote_start_phase", "remote_start_session", "remote_start_readiness", "remote_start_reason"):
+                states[key] = state
+            result[key] = project(state, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
+        if "remote_start_phase" in result:
+            now = datetime.now(timezone.utc)
+            target = exact_phase_source(self.hass, entry.data)
+            phase, _ = _phase_pair(states.get("remote_start_phase"), states.get("remote_start_session"), now)
+            if phase is None:
+                # The additive native pair is one observation. Clear an
+                # inconsistent pair for both old and new Android readers.
+                for key in ("remote_start_phase", "remote_start_session"):
+                    result[key] = project(None, fields[key])
+            if phase != "on":
+                for key in ("remote_start_remaining_minutes", "remote_start_until", "remote_start_remaining_seconds"):
+                    if key in result:
+                        result[key] = project(None, fields[key])
+            if target is not None and phase_provider(target[0]) == "zont" and not _zont_explicit_block(
+                    states.get("remote_start_readiness"), states.get("remote_start_reason"), now):
+                for key in ("remote_start_readiness", "remote_start_reason"):
+                    if key in result:
+                        result[key] = project(None, fields[key])
         if location and any(result[k]["value"] is None for k in ("latitude", "longitude")):
             for key in ("latitude", "longitude"):
                 result[key]["value"] = None

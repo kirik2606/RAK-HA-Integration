@@ -1,0 +1,202 @@
+"""Read-only interoperability with exact RAK Car source and HA entity classes."""
+from datetime import datetime, timezone
+from os import environ
+from time import time
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, main
+from unittest.mock import patch
+
+from homeassistant.core import HomeAssistant
+from custom_components.rak_car.binary_sensor import RakCarBinarySensor
+from custom_components.rak_car.sensor import RakCarSensor
+from custom_components.rak_car.client import RakCarClient
+from custom_components.rak_car.const import BINARY_SENSOR_TYPES, SENSOR_TYPES
+from custom_components.rak_car.coordinator import RakCarDataUpdateCoordinator
+from custom_components.rak_car.entity_discovery import provider_supports_field
+from custom_components.rak_car.provider_clients import PandoraClient, StarlineClient, ZontClient
+from custom_components.rak_car.provider_model import (
+    pandora_state, starline_status, starline_timer_sample, zont_state,
+)
+from custom_components.rak_ha.telemetry import Telemetry
+from custom_components.rak_ha.vehicles import Binding
+
+
+class SourceProjection(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.hass = HomeAssistant("/tmp")
+        self.registry = {}
+        self.cfg = SimpleNamespace(data=None)
+        self.hass.config_entries = SimpleNamespace(async_get_entry=lambda _: self.cfg,
+                                                   async_entries=lambda *_: ())
+        self.coordinator = None
+        self.telemetry = Telemetry(self.hass)
+        registry = SimpleNamespace(
+            async_get=self.registry.get,
+            async_get_entity_id=lambda domain, platform, unique_id:
+                next((key for key, row in self.registry.items()
+                      if (row.domain, row.platform, row.unique_id) == (domain, platform, unique_id)), None))
+        for target, result in (
+            ("custom_components.rak_ha.telemetry.active_binding", True),
+            ("custom_components.rak_ha.telemetry.er.async_get", registry),
+            ("custom_components.rak_car.provider_clients.async_get_clientsession", None),
+        ):
+            replacement = patch(target, return_value=result)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def bind(self, client, key, *, minutes=False):
+        self.registry.clear()
+        self.cfg.data = Binding("device", "source", str(key), "rak_car").as_data()
+        self.coordinator = RakCarDataUpdateCoordinator(self.hass, client)
+        if minutes:
+            self.coordinator._tecel_minutes_vehicles = frozenset({str(key)})
+        self.coordinator.handle_catalog([{"device_id": key}])
+        self.hass.data["rak_car"] = {"source": self.coordinator}
+
+    def state(self, key):
+        # Real Car entity value+availability+observation attrs. Only registry
+        # identity is disposable; HA's state machine timestamps the rows.
+        for domain, cls, fields in (
+            ("sensor", RakCarSensor, SENSOR_TYPES), ("binary_sensor", RakCarBinarySensor, BINARY_SENSOR_TYPES),
+        ):
+            for field, info in fields.items():
+                if field not in {"ignition", "engine_running", "remote_start", "remote_start_phase",
+                                 "program_neutral", "remote_start_readiness", "remote_start_reason",
+                                 "remote_start_until", "remote_start_remaining_seconds",
+                                 "remote_start_remaining_minutes"}:
+                    continue
+                path = info[-2] if domain == "sensor" else info[-1]
+                if not provider_supports_field(self.coordinator, key, path):
+                    continue
+                entity = cls(self.coordinator, key, "Test vehicle", "Synthetic", field, *info)
+                if domain == "sensor":
+                    value = entity.native_value
+                    if isinstance(value, datetime):
+                        value = value.isoformat()
+                else:
+                    value = {True: "on", False: "off", None: "unknown"}[entity.is_on]
+                attrs = entity.extra_state_attributes
+                if domain == "sensor" and entity.native_unit_of_measurement is not None:
+                    attrs["unit_of_measurement"] = entity.native_unit_of_measurement
+                self.hass.states.async_set(entity.entity_id,
+                    ("unavailable" if not entity.available else "unknown" if value is None else str(value)), attrs)
+                self.registry[entity.entity_id] = SimpleNamespace(
+                    domain=domain, platform="rak_car", unique_id=entity.unique_id, disabled_by=None,
+                    device_id="device", config_entry_id="source")
+        return self.telemetry.snapshot("gateway", display=True)["fields"]
+
+    def external(self, cls, provider, source="17"):
+        client = cls(self.hass, {"provider": provider, "_account": "42"},
+                     lambda key, data: self.coordinator.handle_device_update(key, data))
+        key = client.device_key(source)
+        self.bind(client, key)
+        return client, key
+
+    def publish(self, client, key, raw_state, source="17", provider_record=None):
+        device, record = client.record(source, "Test vehicle", "Synthetic", raw_state,
+                                       {"AutolaunchOn", "AutolaunchOff"}, provider_record or source)
+        self.assertEqual(device, key)
+        client._publish_one(device, record)
+        return self.state(device)
+
+    async def asyncTearDown(self):
+        if self.coordinator is not None:
+            self.coordinator.handle_disconnect()
+
+    async def test_tecel_event_literal_to_phase_same_observation_and_calibrated_timer(self):
+        self.coordinator = None
+        client = RakCarClient("no-vehicle@example.invalid", "synthetic",
+                              lambda key, data: self.coordinator.handle_device_update(key, data),
+                              allow_commands=False)
+        client.devices = [{"device_id": 42, "possible_commands": ["AutolaunchOn", "AutolaunchOff"]}]
+        client._session_discovered = client.watch_confirmed = True
+        self.bind(client, 42, minutes=True)
+        for literal, engine, expected, binary in (
+            ("EnabledNormalStop", "EngineOff", "off", False),
+            ("EnabledStarting", "EngineOn", "starting", None),
+            ("EnabledStarted", "EngineStarted", "on", True),
+        ):
+            patch = {"autolaunch": literal, "ignition_switch": engine, "connection_state": "Connected",
+                     "rpm": 1200 if engine == "EngineStarted" else 0}
+            if binary:
+                patch["autolaunch_remaining_time"] = 19
+            client.handle_event_object([{"device_id": 42, "device_state": patch}])
+            fields = self.state(42)
+            if environ.get("RAK_CAR_OLD_SOURCE") == "1":
+                self.assertNotIn("remote_start_phase", fields)
+                self.assertIsNone(fields["remote_start_session"]["value"])
+                continue
+            self.assertEqual(fields["remote_start_phase"]["value"], expected)
+            self.assertIs(fields["remote_start_session"]["value"], binary)
+            self.assertEqual(fields["remote_start_session"]["ha_observed_at"],
+                             fields["remote_start_phase"]["ha_observed_at"])
+            self.assertIs(fields["engine_running"]["value"], engine == "EngineStarted")
+            self.assertEqual(fields["remote_start_remaining_minutes"]["value"], 19 if binary else None)
+        if environ.get("RAK_CAR_OLD_SOURCE") != "1":
+            client.handle_event_object([{"device_id": 42, "device_state": {"autolaunch": "UnknownSchema"}}])
+            self.assertIsNone(self.state(42)["remote_start_phase"]["value"])
+
+    async def test_starline_wire_keeps_legacy_alias_and_exact_seconds(self):
+        client, key = self.external(StarlineClient, "starline")
+        now = int(time())
+        status = starline_status({"run": False, "ign": True, "r_start": True, "neutral": False})
+        seconds = starline_timer_sample({"data": {"device_id": 17, "state": {
+            "r_start": True, "r_start_timer": 520, "ts": now}}}, 17, now)[1]
+        fields = self.publish(client, key, dict(status, connection_state="Connected",
+                                                remote_start_remaining_seconds=seconds))
+        self.assertNotIn("remote_start_phase", fields)
+        self.assertEqual(fields["remote_start_session"], fields["remote_start"])
+        self.assertIs(fields["ignition"]["value"], False)
+        self.assertIs(fields["engine_running"]["value"], True)
+        self.assertEqual((fields["remote_start_remaining_seconds"]["value"],
+                          fields["remote_start_remaining_seconds"]["unit"]), (520, "s"))
+
+    async def test_pandora_wire_never_treats_minutes_as_seconds(self):
+        client, key = self.external(PandoraClient, "pandora")
+        flags = SimpleNamespace(AUTOSTART_ACTIVE=16, ENGINE_RUNNING=4, IGNITION=8,
+            LOCKED=1, ALARM=2, DOOR_DRIVER_OPEN=0, DOOR_PASSENGER_OPEN=0,
+            DOOR_BACK_LEFT_OPEN=0, DOOR_BACK_RIGHT_OPEN=0, HOOD_OPEN=0, TRUNK_OPEN=0)
+        sample = int(time())-1
+        provider = SimpleNamespace(state=SimpleNamespace(
+            is_online=True, latitude=None, longitude=None, fuel=None, bit_state=28,
+            engine_remains=7, last_updated={"bit_state": sample, "engine_remains": sample}))
+        fields = self.publish(client, key, pandora_state(provider, flags), provider_record=provider)
+        self.assertNotIn("remote_start", fields)
+        self.assertNotIn("remote_start_phase", fields)
+        self.assertIs(fields["remote_start_session"]["value"], True)
+        self.assertIs(fields["engine_running"]["value"], True)
+        self.assertEqual((fields["remote_start_remaining_minutes"]["value"],
+                          fields["remote_start_remaining_minutes"]["unit"]), (7, "min"))
+        self.assertNotIn("remote_start_remaining_seconds", fields)
+
+    async def test_zont_real_deadline_and_additive_phase(self):
+        client, key = self.external(ZontClient, "zont")
+        deadline = int(time()) + 600
+        for state, enabled, expected, binary in (
+            ("disabled", False, "off", False), ("enabling", True, "starting", None),
+            ("enabled", True, "on", True),
+        ):
+            raw = {"io": {"engine-state": state == "enabled", "auto-ignition": {
+                "state": state, "available": True, "current_mode": {"engine": enabled},
+                "configuration": {"engine": True}, "until": deadline}}}
+            fields = self.publish(client, key, zont_state(raw, True))
+            self.assertNotIn("remote_start", fields)
+            if environ.get("RAK_CAR_OLD_SOURCE") == "1":
+                self.assertNotIn("remote_start_phase", fields)
+            else:
+                self.assertEqual(fields["remote_start_phase"]["value"], expected)
+                self.assertIs(fields["remote_start_session"]["value"], binary)
+            if state == "enabled":
+                result = datetime.fromisoformat(fields["remote_start_until"]["value"])
+                self.assertEqual(result, datetime.fromtimestamp(deadline, timezone.utc))
+        if environ.get("RAK_CAR_OLD_SOURCE") != "1":
+            raw = {"io": {"engine-state": False, "auto-ignition": {
+                "state": "disabled", "available": True, "configuration": {"engine": False}}}}
+            fields = self.publish(client, key, zont_state(raw, True))
+            self.assertEqual(fields["remote_start_readiness"]["value"], "blocked")
+            self.assertEqual(fields["remote_start_reason"]["value"], "engine_start_not_configured")
+
+
+if __name__ == "__main__":
+    main()
+

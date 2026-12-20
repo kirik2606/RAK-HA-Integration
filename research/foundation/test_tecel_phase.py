@@ -1,0 +1,218 @@
+"""Gateway Tecel phase: exact registry evidence and legacy command compatibility."""
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, main
+from unittest.mock import AsyncMock, Mock, patch
+
+from custom_components.rak_ha import EXECUTION_RUNTIME
+from custom_components.rak_ha.commands import CommandDenied
+from custom_components.rak_ha.sessions import SessionError
+from custom_components.rak_ha.source_commands import CommandInspection
+from custom_components.rak_ha.telemetry import Telemetry
+from custom_components.rak_ha.vehicles import Binding
+
+
+class TecelPhaseGateway(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.now = datetime.now(timezone.utc)
+        self.binding = Binding("device", "entry", "42", "rak_car").as_data()
+        self.client = SimpleNamespace(provider="prizrak", command_session_independent=True,
+                                      manual_command_available=Mock(return_value=True),
+                                      send_manual_command=AsyncMock(return_value=True))
+        self.coordinator = SimpleNamespace(client=self.client, catalog=[{"device_id": 42}])
+        self.ledger = SimpleNamespace(ready=True, async_reserve_manual=AsyncMock(return_value="attempt"),
+                                      async_finish=AsyncMock())
+        self.hass = SimpleNamespace(data={"rak_car": {"entry": self.coordinator}, EXECUTION_RUNTIME: self.ledger},
+                                    config_entries=Mock(), states=Mock(), services=Mock(async_call=AsyncMock()))
+        self.hass.config_entries.async_get_entry.return_value = SimpleNamespace(data=self.binding)
+        self.hass.services.has_service.return_value = True
+        self.entries = {}
+        self.states = {}
+        self._entry("binary_sensor.mode", "remote_start")
+        self._entry("sensor.phase", "remote_start_phase")
+        self._entry("sensor.minutes", "remote_start_remaining_minutes")
+        self._entry("button.start", "autolaunch_on")
+        self._entry("button.stop", "autolaunch_off")
+        self.states["button.start"] = SimpleNamespace(state="2026-01-01")
+        self.states["button.stop"] = SimpleNamespace(state="2026-01-01")
+        self.states["sensor.minutes"] = self._state("19", unit_of_measurement="min")
+        self.hass.states.get.side_effect = self.states.get
+        registry = SimpleNamespace(async_get=self.entries.get,
+                                   async_get_entity_id=self._get_entity_id)
+        for target, result in (
+            ("custom_components.rak_ha.telemetry.active_binding", True),
+            ("custom_components.rak_ha.source_commands.active_binding", True),
+            ("custom_components.rak_ha.telemetry.er.async_get", registry),
+        ):
+            replacement = patch(target, return_value=result)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        self.grants = {"vehicle.read", "command.start", "command.stop"}
+        self.session = SimpleNamespace(authorized_entry=self._authorized_entry,
+                                       permits=self.grants.__contains__, connection_id="session")
+        self.telemetry = Telemetry(self.hass)
+        self.inspection = CommandInspection(self.hass)
+
+    def _authorized_entry(self, permission):
+        if permission not in self.grants:
+            raise SessionError("denied")
+        return "gateway"
+
+    def _entry(self, entity_id, suffix):
+        self.entries[entity_id] = SimpleNamespace(
+            disabled_by=None, platform="rak_car", domain=entity_id.split(".")[0],
+            unique_id=f"rak_car_42_{suffix}", device_id="device", config_entry_id="entry")
+
+    def _get_entity_id(self, domain, platform, unique_id):
+        return next((entity_id for entity_id, entry in self.entries.items()
+                     if (entry.domain, entry.platform, entry.unique_id) == (domain, platform, unique_id)), None)
+
+    def _state(self, raw, *, age=1, **overrides):
+        return SimpleNamespace(state=raw, last_updated=self.now, attributes={
+            "field_observed_at": (self.now - timedelta(seconds=age)).isoformat(),
+            "quality": "unverified", "last_known": False, **overrides})
+
+    def _phase(self, phase, mode, *, age=1):
+        self.states["sensor.phase"] = self._state(phase, age=age)
+        self.states["binary_sensor.mode"] = self._state(mode, age=age)
+
+    def _fields(self):
+        return self.telemetry.snapshot("gateway", display=True)["fields"]
+
+    def test_exact_native_phase_and_same_sample_mode(self):
+        for phase, raw, expected in (("off", "off", False), ("starting", "unknown", None), ("on", "on", True)):
+            with self.subTest(phase=phase):
+                self._phase(phase, raw)
+                fields = self._fields()
+                self.assertEqual(fields["remote_start_phase"]["value"], phase)
+                self.assertIs(fields["remote_start_session"]["value"], expected)
+                self.assertEqual(fields["remote_start_phase"]["ha_observed_at"],
+                                 fields["remote_start_session"]["ha_observed_at"])
+                self.assertNotIn("remote_start", fields)
+                self.assertEqual(fields["remote_start_remaining_minutes"]["value"],
+                                 19 if phase == "on" else None)
+        self.assertNotIn("remote_start_phase", self.telemetry.snapshot("gateway")["fields"])
+        self.assertNotIn("remote_start_phase", self.telemetry.snapshot("gateway", location=True)["fields"])
+
+    def test_conflict_and_expiry_do_not_leave_old_client_with_active_state(self):
+        for phase, raw, age in (("starting", "on", 1), ("off", "on", 1), ("bogus", "on", 1),
+                                ("on", "on", 121), ("on", "on", -1)):
+            with self.subTest(phase=phase, raw=raw, age=age):
+                self._phase(phase, raw, age=age)
+                fields = self._fields()
+                self.assertIsNone(fields["remote_start_phase"]["value"])
+                self.assertIsNone(fields["remote_start_session"]["value"])
+                self.assertIsNone(fields["remote_start_remaining_minutes"]["value"])
+        self._phase("on", "on")
+        self.states["binary_sensor.mode"] = self._state("on", age=2)
+        self.assertIsNone(self._fields()["remote_start_phase"]["value"])
+        self._phase("starting", "unknown")
+        self.states["binary_sensor.mode"].attributes.update(last_known=True, quality="stale")
+        self.assertIsNone(self._fields()["remote_start_phase"]["value"])
+
+    def test_other_sources_and_foreign_registry_never_gain_phase(self):
+        self._phase("on", "on")
+        for provider in ("starline", "pandora", "fixture"):
+            with self.subTest(provider=provider):
+                self.client.provider = provider
+                fields = self._fields()
+                self.assertNotIn("remote_start_phase", fields)
+                self.assertIs(fields["remote_start_session"]["value"], True)
+                self.assertEqual("remote_start" in fields, provider == "starline")
+        self.client.provider = "prizrak"
+        self.entries["sensor.phase"].device_id = "foreign"
+        self.assertNotIn("remote_start_phase", self._fields())
+        self.entries["sensor.phase"].device_id = "device"
+        self.coordinator.catalog += [{"device_id": "42"}]
+        self.assertNotIn("remote_start_phase", self._fields())
+        self.coordinator.catalog = [{"device_id": 42}]
+        self.binding["source_domain"] = "prizrak"
+        self.assertNotIn("remote_start_phase", self._fields())
+
+    def test_exact_zont_phase_and_readiness_restrict_existing_button(self):
+        self.client.provider = "zont"
+        self._entry("sensor.readiness", "remote_start_readiness")
+        self._entry("sensor.reason", "remote_start_reason")
+        self._entry("sensor.until", "remote_start_until")
+        deadline = (self.now + timedelta(minutes=10)).isoformat()
+        self.states["sensor.until"] = self._state(deadline)
+        self._phase("starting", "unknown")
+        fields = self._fields()
+        self.assertIn("remote_start_phase", fields)
+        self.assertEqual(fields["remote_start_phase"]["value"], "starting")
+        self.assertIsNone(fields["remote_start_until"]["value"])
+        self.assertIsNone(fields["remote_start_remaining_minutes"]["value"])
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.assertFalse(self.inspection.check(self.session, "stop")["available"])
+        self._phase("on", "on")
+        self.assertEqual(self._fields()["remote_start_until"]["value"], deadline)
+        self.assertTrue(self.inspection.check(self.session, "stop")["available"])
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self._phase("off", "off")
+        self.states["sensor.readiness"] = self._state("blocked")
+        self.states["sensor.reason"] = self._state("engine_start_not_configured")
+        self.assertEqual(self._fields()["remote_start_readiness"]["value"], "blocked")
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.states["sensor.readiness"] = self._state("blocked", age=121)
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+
+    async def test_old_client_cannot_reuse_start_offer_during_transition(self):
+        self._phase("off", "off")
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        offer = self.inspection.prepare(self.session, "start")["offer_id"]
+        # The published older Android wire has no phase-specific command.
+        self._phase("starting", "unknown")
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+        with self.assertRaises(CommandDenied):
+            self.inspection.prepare(self.session, "start")
+        self.client.send_manual_command.assert_not_awaited()
+        self.hass.services.async_call.assert_not_called()
+
+    async def test_no_button_fallback_when_exact_adapter_or_stop_evidence_denies(self):
+        self._phase("on", "on")
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.client.manual_command_available.return_value = False
+        self.assertFalse(self.inspection.check(self.session, "stop")["available"])
+        self.client.manual_command_available.return_value = True
+        offer = self.inspection.prepare(self.session, "stop")["offer_id"]
+        result = await self.inspection.execute(self.session, offer)
+        self.assertEqual(result["status"], "sent")
+        self.client.send_manual_command.assert_awaited_once_with(42, "AutolaunchOff")
+        self.hass.services.async_call.assert_not_called()
+        self._phase("on", "on", age=121)
+        self.assertFalse(self.inspection.check(self.session, "stop")["available"])
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+
+    def test_new_adapter_is_authoritative_even_before_registry_and_no_button_fallback(self):
+        self.client.tecel_autostart_phase_supported = True
+        del self.client.provider  # Native Car's Tecel path has no generic provider identifier.
+        del self.entries["sensor.phase"]
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        self.assertFalse(self.inspection.check(self.session, "stop")["available"])
+        self.client.manual_command_available.return_value = False
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.client.manual_command_available.return_value = True
+        self.coordinator.catalog += [{"device_id": "42"}]
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+
+    def test_only_stale_known_off_or_absent_mode_may_preserve_adapter_start(self):
+        self._phase("off", "off", age=121)
+        self.assertIsNone(self._fields()["remote_start_phase"]["value"])
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        self._phase("off", "on", age=121)
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self._phase("off", "off", age=-1)
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self._phase("unknown", "unknown")
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self._phase("unavailable", "unknown")
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        del self.entries["sensor.phase"]
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+
+
+if __name__ == "__main__":
+    main()
+

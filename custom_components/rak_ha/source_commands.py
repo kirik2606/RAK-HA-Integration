@@ -4,7 +4,8 @@ from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, PRIMARY_SOURCE_DOMAIN, sou
 from .commands import CommandExecutor, CommandDenied
 from .execution import EXTRA_ACTIONS, vehicle_scope
 from .sessions import SessionError
-from .telemetry import Field, TelemetryUnavailable, resolve_entity
+from .telemetry import (Field, TelemetryUnavailable, phase_car_client, phase_command, phase_provider, phase_registered,
+                        resolve_entity)
 
 COMMAND_FIELDS = {
     "guard_on": Field("button", "guard_on"),
@@ -160,6 +161,16 @@ class CommandInspection:
                 raise CommandDenied("Guarded extension unavailable")
         else:
             manual = explicit_command_target(self.hass, entry.data, action)
+            if action in ("start", "stop"):
+                native = phase_car_client(self.hass, entry.data)
+                provider = phase_provider(native)
+                tecel_adapter = getattr(native, "tecel_autostart_phase_supported", False) is True
+                typed = native is not None and phase_registered(self.hass, entry.data)
+                if tecel_adapter or typed or provider == "zont":
+                    if (provider == "prizrak" and manual is None
+                            or not phase_command(self.hass, entry.data, action, tecel_adapter=tecel_adapter)):
+                        # Do not bypass explicit Tecel provider denial via HA's native button.
+                        raise CommandDenied("Remote-start phase unavailable")
             if state.state == "unavailable" and manual is None:
                 raise CommandDenied("Command entity unavailable")
         return scope, entity_id, manual

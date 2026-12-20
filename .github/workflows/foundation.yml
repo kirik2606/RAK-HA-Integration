@@ -103,6 +103,8 @@ jobs:
         run: |
           docker cp research/foundation/test_source_adapter.py rak-ha-foundation-lab:/config/test_source_adapter.py
           docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_source_adapter.py
+          docker cp research/foundation/test_tecel_phase.py rak-ha-foundation-lab:/config/test_tecel_phase.py
+          docker exec -e PYTHONPATH=/config rak-ha-foundation-lab python /config/test_tecel_phase.py
       - name: Test native integration setup
         run: python research/foundation/test_foundation.py
       - name: Remove isolated container

@@ -1,3 +1,7 @@
+# 2.0.8
+
+- Передача подтверждённых фаз автозапуска от нативного интегрированного источника и проверка совместимости команд. Ключ совместимости и права существующих клиентов сохранены.
+
 # 2.0.5
 
 - Expose the optional source-declared engine_running observation separately from RPM over the existing read-only HTTPS telemetry API. Preserve per-field receipt time and legacy source compatibility.
