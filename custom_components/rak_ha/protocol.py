@@ -12,6 +12,7 @@ from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
 from .commands import CommandDenied
+from .const import NATIVE_CACHED_AUTOSTART
 from .scenario_ownership import OwnershipError
 from .scenario_catalog import SCHEMA_VERSION
 from .sensor_catalog import VERSION as SENSOR_CATALOG_VERSION
@@ -91,9 +92,14 @@ def decode_request(raw):
             raise ValueError
         op = value.get("op")
         rid = value.get("id")
+        has_basis = "authorization_basis" in value
+        exact_basis = (op == "command.prepare"
+                       and value.get("authorization_basis") == NATIVE_CACHED_AUTOSTART)
         if (not isinstance(op, str) or op not in _OPERATIONS
                 or type(rid) is not int or not 1 <= rid <= 2147483647
+                or (has_basis and not exact_basis)
                 or set(value) != {"id", "op"} | _OPERATIONS[op]
+                    | ({"authorization_basis"} if exact_basis else set())
                 or any(not valid_argument(k, value[k]) for k in _OPERATIONS[op])):
             raise ValueError
         return value
@@ -214,6 +220,7 @@ class Protocol:
                     result["manual_command_actions"] = self.command_inspection.manual_command_actions(self.session)
                     result["tecel_session_closed"] = self.command_inspection.session_closed(self.session)
                     result["tecel_session_independent"] = self.command_inspection.tecel_session_independent(self.session)
+                    result["native_cached_autostart_actions"] = self.command_inspection.native_cached_autostart_actions(self.session)
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
@@ -277,7 +284,10 @@ class Protocol:
             elif op == "command.prepare":
                 if self.command_inspection is None:
                     raise TelemetryUnavailable
-                result = self.command_inspection.prepare(self.session, request["action"])
+                if request.get("authorization_basis") == NATIVE_CACHED_AUTOSTART:
+                    result = self.command_inspection.prepare(self.session, request["action"], native_cached=True)
+                else:
+                    result = self.command_inspection.prepare(self.session, request["action"])
             elif op == "command.execute":
                 if self.command_inspection is None or request["confirm"] is not True:
                     raise SessionError("Confirmation required")

@@ -396,6 +396,16 @@ def _zont_explicit_block(readiness, reason, now):
             and reason.state in {"provider_disabled", "engine_start_not_configured"})
 
 
+def native_cached_phase_current(hass, binding, action):
+    """Match the current projected phase; neither half alone authorizes an offer."""
+    if action not in {"start", "stop"} or not phase_registered(hass, binding):
+        return False
+    phase, _ = _phase_pair(_autostart_state(hass, binding, "remote_start_phase"),
+                          _autostart_state(hass, binding, "remote_start_session"),
+                          datetime.now(timezone.utc))
+    return phase == ("off" if action == "start" else "on")
+
+
 def phase_command(hass, binding, action, *, tecel_adapter=False):
     """Restrict the existing transport; not an authority or a new command."""
     target = exact_phase_source(hass, binding)

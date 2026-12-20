@@ -1,6 +1,7 @@
 """Constants. Internal source identifier is needed for registry compatibility."""
 
 DOMAIN = "rak_ha"
+NATIVE_CACHED_AUTOSTART = "native_cached_autostart_v1"
 SOURCE_DOMAIN = "prizrak"  # Legacy persisted bindings without a domain.
 PRIMARY_SOURCE_DOMAIN = "rak_car"
 SOURCE_DOMAINS = (PRIMARY_SOURCE_DOMAIN, SOURCE_DOMAIN)

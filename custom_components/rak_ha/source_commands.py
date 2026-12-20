@@ -1,11 +1,11 @@
 """Fixed source button mapping and explicit manual requests; no automatic sending."""
 from . import active_binding, EXECUTION_RUNTIME
-from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, PRIMARY_SOURCE_DOMAIN, source_domain
+from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, NATIVE_CACHED_AUTOSTART, PRIMARY_SOURCE_DOMAIN, source_domain
 from .commands import CommandExecutor, CommandDenied
 from .execution import EXTRA_ACTIONS, vehicle_scope
 from .sessions import SessionError
-from .telemetry import (Field, TelemetryUnavailable, phase_car_client, phase_command, phase_provider, phase_registered,
-                        resolve_entity)
+from .telemetry import (Field, TelemetryUnavailable, exact_phase_source, native_cached_phase_current,
+                        phase_car_client, phase_command, phase_provider, phase_registered, resolve_entity)
 
 COMMAND_FIELDS = {
     "guard_on": Field("button", "guard_on"),
@@ -138,10 +138,13 @@ class CommandInspection:
         self.executor = None
         self.session = None
 
-    def _target(self, session, action, *, extension_readiness=True):
+    def _target(self, session, action, *, extension_readiness=True, native_cached=False):
         if action not in COMMAND_FIELDS:
             raise ValueError("Unsupported command")
         entry_id = session.authorized_entry("command." + action)
+        if native_cached and (action not in {"start", "stop"} or not session.permits("vehicle.read")
+                              or session.authorized_entry("vehicle.read") != entry_id):
+            raise CommandDenied("Native cached-action read scope unavailable")
         if action in EXTRA_ACTIONS and (not session.permits("vehicle.read") or session.authorized_entry("vehicle.read") != entry_id):
             raise CommandDenied("Additional command read scope unavailable")
         entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -173,6 +176,17 @@ class CommandInspection:
                         raise CommandDenied("Remote-start phase unavailable")
             if state.state == "unavailable" and manual is None:
                 raise CommandDenied("Command entity unavailable")
+        if native_cached:
+            # This exact native adapter owns current cached readiness and repeats
+            # it at dispatch. Never downgrade to the HA button or a legacy route.
+            target = exact_phase_source(self.hass, entry.data)
+            if (manual is None or target is None or manual[0] is not target[0]
+                    or type(manual[1]) is not type(target[1]) or manual[1] != target[1]
+                    or phase_provider(target[0]) != "prizrak"
+                    or getattr(target[0], "tecel_autostart_phase_supported", False) is not True
+                    or getattr(target[0], "command_session_independent", False) is not True
+                    or not native_cached_phase_current(self.hass, entry.data, action)):
+                raise CommandDenied("Native cached action unavailable")
         return scope, entity_id, manual
 
     def _ledger(self):
@@ -258,6 +272,21 @@ class CommandInspection:
                 continue
         return actions
 
+    def native_cached_autostart_actions(self, session):
+        """Opt-in, exact current Start/Stop offers, never a new provider read."""
+        actions = []
+        for action in ("start", "stop"):
+            if not session.permits("command." + action):
+                continue
+            try:
+                self._ledger()
+                scope, _, _ = self._target(session, action, native_cached=True)
+                if scope not in self.hass.data.get("rak_ha.manual_command_busy", ()):
+                    actions.append(action)
+            except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
+                continue
+        return actions
+
     def manual_session_actions(self, session):
         actions = []
         for action in COMMAND_FIELDS:
@@ -273,8 +302,8 @@ class CommandInspection:
                 continue
         return actions
 
-    def prepare(self, session, action):
-        scope, entity, manual = self._target(session, action)
+    def prepare(self, session, action, *, native_cached=False):
+        scope, entity, manual = self._target(session, action, native_cached=native_cached)
         ledger = self._ledger()
         # A new explicit preparation invalidates older outstanding offers.
         self.reset()
@@ -283,7 +312,7 @@ class CommandInspection:
         def authorize(owner, expected_scope, operation, *, extension_readiness=True):
             try:
                 current_scope, current_entity, current_manual = self._target(
-                    session, operation, extension_readiness=extension_readiness)
+                    session, operation, extension_readiness=extension_readiness, native_cached=native_cached)
                 return (owner == session.connection_id and current_scope == expected_scope
                         and current_entity == entity and current_manual == manual
                         and self.hass.data.get(EXECUTION_RUNTIME) is ledger and ledger.ready)
@@ -293,7 +322,7 @@ class CommandInspection:
         async def send(expected_scope, operation):
             if not authorize(session.connection_id, expected_scope, operation):
                 raise CommandDenied
-            current_scope, entity_id, current_manual = self._target(session, operation)
+            current_scope, entity_id, current_manual = self._target(session, operation, native_cached=native_cached)
             if current_scope != expected_scope or entity_id != entity or current_manual != manual:
                 raise CommandDenied
             if operation == "autolaunch_extend":
@@ -321,7 +350,10 @@ class CommandInspection:
         executor.busy = self.hass.data.setdefault("rak_ha.manual_command_busy", set())
         offer = executor.offer(session.connection_id, scope, action)
         self.executor = executor
-        return {"offer_id": offer, "action": action, "expires_in": 30}
+        result = {"offer_id": offer, "action": action, "expires_in": 30}
+        if native_cached:
+            result["authorization_basis"] = NATIVE_CACHED_AUTOSTART
+        return result
 
     async def execute(self, session, offer_id):
         if self.executor is None or self.session is not session:
