@@ -1,0 +1,180 @@
+name: Gateway 2.0.9 public Android 5.4.10 compatibility and package preflight
+on:
+  push:
+    branches: ['audit/native-cached-209-backward-compatibility']
+permissions:
+  contents: read
+jobs:
+  build-legacy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: 7b169287fd38c81a963e9adb569b353f96aeccea
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Build unmodified public 5.4.10 client and instrumentation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '7b169287fd38c81a963e9adb569b353f96aeccea'
+          bash tests/prepare_android_route_fixture.sh
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          fi
+          bash tests/gradle_ci.sh :app:assembleDebug :app:assembleDebugAndroidTest
+          debug="$RUNNER_TEMP/rak-build/debug"
+          mkdir -p "$debug"
+          cp app/build/outputs/apk/debug/app-debug.apk "$debug/"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$debug/"
+          cp "$RUNNER_TEMP/rak-route/leaf.pem" "$RUNNER_TEMP/rak-route/leaf.key" "$RUNNER_TEMP/rak-route/ca.pem" "$debug/"
+          git rev-parse HEAD > "$debug/source-sha"
+          (cd "$debug"; sha256sum app-debug.apk app-debug-androidTest.apk leaf.pem leaf.key ca.pem source-sha > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rak-debug-fixture-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug/
+          if-no-files-found: error
+          retention-days: 1
+  android-api-v2:
+    needs: build-legacy
+    name: Pinned public 5.4.10 client against 2.0.9 (API 29)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      # The unchanged legacy harness calls the 2.0.8 contract. The deployed
+      # manifest and source are verified against exact Gateway 2.0.9 below.
+      RAK_SERVER_VERSION: '2.0.8'
+      RAK_EXTRA_ACTION_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: 7b169287fd38c81a963e9adb569b353f96aeccea
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA-Integration
+          ref: 171993666f8726875fd38fd8e599791e90a40337
+          path: isolated-integration
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-Car-Integration
+          ref: 9cf1de55d5340f4edeff4912756a5085790248c4
+          path: isolated-car
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rak-debug-fixture-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug
+      - name: Verify and stage same-run debug APKs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rak-build/debug"
+          sha256sum --check SHA256SUMS
+          test "$(cat source-sha)" = "7b169287fd38c81a963e9adb569b353f96aeccea"
+          mkdir -p "$GITHUB_WORKSPACE/app/build/outputs/apk/debug" "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug" "$RUNNER_TEMP/rak-route"
+          cp app-debug.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/"
+          cp app-debug-androidTest.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug/"
+          cp leaf.pem leaf.key ca.pem "$RUNNER_TEMP/rak-route/"
+          chmod 600 "$RUNNER_TEMP/rak-route/leaf.key"
+      - name: Verify exact gateway and Car revisions and manifests
+        env:
+          RAK_CAR_VERSION: 2.0.6
+        run: |
+          set -euo pipefail
+          test "$(git -C isolated-integration rev-parse HEAD)" = "171993666f8726875fd38fd8e599791e90a40337"
+          test "$(git -C isolated-car rev-parse HEAD)" = "9cf1de55d5340f4edeff4912756a5085790248c4"
+          python -c 'import json,os; assert json.load(open("isolated-integration/custom_components/rak_ha/manifest.json"))["version"] == "2.0.9"; assert json.load(open("isolated-car/custom_components/rak_car/manifest.json"))["version"] == os.environ["RAK_CAR_VERSION"]'
+          echo "RAK_CAR_ROOT=$GITHUB_WORKSPACE/isolated-car" >> "$GITHUB_ENV"
+      - name: Install host test dependencies
+        run: python -m pip install -r isolated-integration/research/lab/requirements.txt cryptography==46.0.3
+      - name: Enable KVM for disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Stage isolated HA 2026.12.0 and synthetic source
+        run: |
+          set -eu
+          config_dir="$(mktemp -d)"
+          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 127.0.0.2\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf '[]\n' > "$config_dir/automations.yaml"
+          mkdir -p "$config_dir/custom_components"
+          cp -R isolated-integration/custom_components/rak_ha "$config_dir/custom_components/"
+          cp -R isolated-integration/research/foundation/fixture "$config_dir/custom_components/prizrak"
+          cp -R isolated-integration/research/foundation/rak_car_fixture "$config_dir/custom_components/rak_car"
+          python tests/patch_autostart_gateway_fixture.py "$config_dir/custom_components/rak_car/__init__.py"
+          if [[ "$RAK_SERVER_VERSION" == 2.0.8 ]]; then
+            python tests/stage_native_phase_fixture.py "$config_dir/custom_components/rak_car"
+          fi
+          # Overlay only the disposable synthetic source, never the pinned RAK HA Integration.
+          cp tests/android_synthetic_button.py "$config_dir/custom_components/prizrak/button.py"
+          cp tests/synthetic_press_log.py "$config_dir/custom_components/prizrak/synthetic_press_log.py"
+          touch "$config_dir/rak-synthetic-presses.log"
+          echo "RAK_SYNTHETIC_PRESS_LOG=$config_dir/rak-synthetic-presses.log" >> "$GITHUB_ENV"
+          echo "RAK_HA_CONFIG_DIR=$config_dir" >> "$GITHUB_ENV"
+          docker pull ghcr.io/home-assistant/home-assistant:2026.12.0
+      - name: Prepare pinned SDK tools and system image (retry downloads)
+        run: bash tests/prepare_android_emulator.sh "29" "default"
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 29
+          target: default
+          arch: x86_64
+          disable-animations: true
+          cores: 2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 8G
+          profile: pixel_2
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu software -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: |
+            bash tests/check_emulator_ready.sh "29"
+            bash tests/run_android_api_ci.sh
+      - name: Remove isolated container
+        if: always()
+        run: docker rm -f -v rak-ha-foundation-lab || true
+
+  gateway-package:
+    needs: android-api-v2
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 171993666f8726875fd38fd8e599791e90a40337
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - name: Package exact verified Gateway, never publish from this branch
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '171993666f8726875fd38fd8e599791e90a40337'
+          python research/release/check_wire.py
+          out="$RUNNER_TEMP/rak-gateway-209"
+          mkdir -p "$out"
+          python research/release/check_package.py --version 2.0.9 --output "$out/rak_ha-2.0.9.zip"
+          git rev-parse HEAD > "$out/source-sha"
+          cd "$out"
+          sha256sum rak_ha-2.0.9.zip > rak_ha-2.0.9.zip.sha256
+          sha256sum --check rak_ha-2.0.9.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rak-gateway-209-verified-171993666f8726875fd38fd8e599791e90a40337
+          path: ${{ runner.temp }}/rak-gateway-209/
+          if-no-files-found: error
+          retention-days: 5
