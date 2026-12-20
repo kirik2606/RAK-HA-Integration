@@ -86,9 +86,6 @@ class Subscription:
         try:
             while True:
                 self._authorize()
-                # Validate registry even on a timeout, without exposing names.
-                if self._mapping() != self.mapping:
-                    raise TelemetryUnavailable("Registry changed; subscribe again")
                 # Expiry of source freshness is itself a projection change,
                 # even if HA has not yet published a new state event.
                 remaining = deadline - monotonic()
@@ -104,6 +101,10 @@ class Subscription:
                         return {"sequence": self.sequence, "kind": "delta",
                                 "scope": self.scope, "fields": delta,
                                 "coalesced": True, "safety_evidence_available": False}
+                elif self._mapping() != self.mapping:
+                    # _snapshot already validated on delivery and timeout.
+                    # Keep the same registry check on every waiting heartbeat.
+                    raise TelemetryUnavailable("Registry changed; subscribe again")
                 if remaining <= 0:
                     self._authorize()
                     return {"sequence": self.sequence, "kind": "idle", "scope": self.scope}

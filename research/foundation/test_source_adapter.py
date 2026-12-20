@@ -517,6 +517,50 @@ class Sources(TestCase):
         self.assertTrue(native_trigger_matches(trace, "automation.test", spec, lambda _: new.entity_id, rak_car=True))
 
 class SubscriptionExpiry(IsolatedAsyncioTestCase):
+    async def test_one_mapping_scan_per_delivery_and_reject_registry_change(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.rak_ha.telemetry import Telemetry, TelemetryUnavailable
+        from unittest.mock import call
+
+        hass = HomeAssistant("/tmp")
+        binding = Binding("device", "source", "42").as_data()
+        hass.config_entries = SimpleNamespace(async_get_entry=lambda _: SimpleNamespace(data=binding))
+        rows = {f"sensor.{axis}": SimpleNamespace(
+            domain="sensor", platform="prizrak", unique_id=f"prizrak_42_{axis}",
+            device_id="device", config_entry_id="source", disabled_by=None)
+            for axis in ("latitude", "longitude")}
+        lookup = Mock(side_effect=lambda d, p, u: next((key for key, row in rows.items()
+                      if (row.domain, row.platform, row.unique_id) == (d, p, u)), None))
+        registry = SimpleNamespace(async_get=rows.get, async_get_entity_id=lookup)
+        session = SimpleNamespace(authorized_entry=lambda _: "gateway")
+        unit = {"unit_of_measurement": "°"}
+        hass.states.async_set("sensor.latitude", "51", unit)
+        hass.states.async_set("sensor.longitude", "4", unit)
+        with (patch("custom_components.rak_ha.telemetry.active_binding", return_value=True),
+              patch("custom_components.rak_ha.events.active_binding", return_value=True),
+              patch("custom_components.rak_ha.telemetry.er.async_get", return_value=registry)):
+            sub = Subscription(hass, Telemetry(hass), session, "location")
+            self.addCleanup(sub.close)
+            self.assertEqual(sub.initial()["fields"]["latitude"]["value"], 51)
+            for value in (52, 53):
+                hass.states.async_set("sensor.latitude", str(value), unit)
+            await hass.async_block_till_done()
+            latitude_lookup = call("sensor", "prizrak", "prizrak_42_latitude")
+            lookup.reset_mock()
+            delta = await sub.next()
+            self.assertEqual((delta["kind"], delta["sequence"], delta["fields"]["latitude"]["value"]),
+                             ("delta", 1, 53))
+            # One current registry check, one scoped projection, no replay of the scan.
+            self.assertEqual(lookup.call_args_list.count(latitude_lookup), 2)
+            with patch("custom_components.rak_ha.events.WAIT_SECONDS", 0):
+                lookup.reset_mock()
+                self.assertEqual((await sub.next())["kind"], "idle")
+                self.assertEqual(lookup.call_args_list.count(latitude_lookup), 2)
+                rows["sensor.latitude"].device_id = "other"
+                with self.assertRaises(TelemetryUnavailable):
+                    await sub.next()
+                self.assertTrue(sub.closed)
+
     async def test_timeout_does_not_expire_known_fields(self):
         state = Sources().state("0", seconds=1)
         field = FIELDS["speed"]
