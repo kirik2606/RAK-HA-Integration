@@ -212,6 +212,76 @@ class TecelPhaseGateway(IsolatedAsyncioTestCase):
         del self.entries["sensor.phase"]
         self.assertTrue(self.inspection.check(self.session, "start")["available"])
 
+    def test_native_cached_prepare_is_only_additive_fixed_wire(self):
+        from custom_components.rak_ha.protocol import decode_request, ProtocolError
+        import json
+        def read(op="command.prepare", **change):
+            return decode_request(json.dumps(dict(id=1, op=op, action="start", **change)).encode())
+        self.assertEqual(read()["action"], "start")
+        self.assertEqual(read(authorization_basis="native_cached_autostart_v1")["authorization_basis"],
+                         "native_cached_autostart_v1")
+        for op, value in (("command.prepare", True), ("command.prepare", "anything"),
+                          ("command.check", "native_cached_autostart_v1"), ("vehicle.state", "native_cached_autostart_v1")):
+            with self.subTest(op=op, value=value), self.assertRaises(ProtocolError):
+                read(op, authorization_basis=value)
+
+    def test_native_cached_offer_requires_exact_scoped_adapter_and_no_torn_phase(self):
+        self.client.tecel_autostart_phase_supported = True
+        self._phase("off", "off")
+        self.assertEqual(self.inspection.native_cached_autostart_actions(self.session), ["start"])
+        offer = self.inspection.prepare(self.session, "start", native_cached=True)
+        self.assertEqual(offer["authorization_basis"], "native_cached_autostart_v1")
+        self.assertNotIn("authorization_basis", self.inspection.prepare(self.session, "start"))
+        for changes in ("torn", "provider", "foreign", "permission", "adapter"):
+            self._phase("off", "off")
+            self.client.provider, self.client.tecel_autostart_phase_supported = "prizrak", True
+            self.coordinator.catalog = [{"device_id": 42}]
+            self.grants.add("vehicle.read")
+            if changes == "torn":
+                self.states["binary_sensor.mode"] = self._state("off", age=2)
+            elif changes == "provider":
+                self.client.provider = "zont"
+            elif changes == "foreign":
+                self.coordinator.catalog += [{"device_id": "42"}]
+            elif changes == "permission":
+                self.grants.remove("vehicle.read")
+            else:
+                self.client.tecel_autostart_phase_supported = False
+            with self.subTest(changes=changes):
+                self.assertEqual(self.inspection.native_cached_autostart_actions(self.session), [])
+                with self.assertRaises((CommandDenied, SessionError)):
+                    self.inspection.prepare(self.session, "start", native_cached=True)
+        self.client.send_manual_command.assert_not_awaited()
+        self.hass.services.async_call.assert_not_called()
+
+    async def test_native_cached_offer_rechecks_after_ledger_reservation_and_never_redispatches(self):
+        self.client.tecel_autostart_phase_supported = True
+        self._phase("on", "on")
+        self.assertEqual(self.inspection.native_cached_autostart_actions(self.session), ["stop"])
+        offer = self.inspection.prepare(self.session, "stop", native_cached=True)["offer_id"]
+        old_reserve = self.ledger.async_reserve_manual
+        async def revoke_during_reservation(*args):
+            self.grants.remove("vehicle.read")
+            return "blocking-test-attempt"
+        self.ledger.async_reserve_manual = AsyncMock(side_effect=revoke_during_reservation)
+        result = await self.inspection.execute(self.session, offer)
+        self.assertEqual(result["status"], "blocked")
+        self.ledger.async_finish.assert_awaited_once()
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+        self.client.send_manual_command.assert_not_awaited()
+        self.grants.add("vehicle.read")
+        self.ledger.async_reserve_manual = old_reserve
+        offer = self.inspection.prepare(self.session, "stop", native_cached=True)["offer_id"]
+        # Exact native offer admits one synthetic adapter call. No physical target exists.
+        result = await self.inspection.execute(self.session, offer)
+        self.assertEqual(result["status"], "sent")
+        self.client.send_manual_command.assert_awaited_once_with(42, "AutolaunchOff")
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+        self.client.send_manual_command.assert_awaited_once()
+        self.hass.services.async_call.assert_not_called()
+
 
 if __name__ == "__main__":
     main()
