@@ -1,0 +1,103 @@
+name: Protected promotion of exact RAK HA Integration 2.0.9
+on:
+  push:
+    branches: ['release/2.0.9']
+permissions: {}
+concurrency:
+  group: rak-ha-integration-2-0-9-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/release/2.0.9' && github.event_name == 'push'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GATEWAY_SHA: 171993666f8726875fd38fd8e599791e90a40337
+      GATEWAY_BRANCH: feature/tecel-cached-autostart-v209
+      ANDROID_SHA: 780959d73dc4ebc02c388bcfd78584b3543fd1a6
+      ANDROID_RUN: '50645347373'
+      LEGACY_RUN: '50643103605'
+      LEGACY_SHA: 4991d7649253cfe748b876b29205e5dfab89f6aa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 171993666f8726875fd38fd8e599791e90a40337
+          persist-credentials: false
+      - name: Require independent exact Gateway and coordinated Android checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GATEWAY_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GATEWAY_BRANCH" --jq .object.sha)" = "$GATEWAY_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/2.0.9" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v2.0.8
+          for run in 50642783472 50642783475 50642783519; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg sha "$GATEWAY_SHA" --arg branch "$GATEWAY_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+                .event=="push" and .head_branch==$branch and .head_sha==$sha and .repository.full_name==$repo
+                and .head_repository.full_name==$repo and .status=="completed" and .conclusion=="success"' >/dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LEGACY_RUN" |
+            jq -e --arg sha "$LEGACY_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .event=="push" and .head_branch=="audit/native-cached-209-backward-compatibility" and .head_sha==$sha
+              and .repository.full_name==$repo and .head_repository.full_name==$repo and .conclusion=="success"' >/dev/null
+          android=kirik2606/RAK-HA
+          test "$(curl -fsSL --retry 2 "https://api.github.com/repos/$android/git/ref/heads/feature/native-cached-autostart-v5411" | jq -er .object.sha)" = "$ANDROID_SHA"
+          curl -fsSL --retry 2 "https://api.github.com/repos/$android/actions/runs/$ANDROID_RUN" |
+            jq -e --arg sha "$ANDROID_SHA" --arg repo "$android" '
+              .event=="push" and .head_branch=="feature/native-cached-autostart-v5411" and .head_sha==$sha
+              and .repository.full_name==$repo and .head_repository.full_name==$repo and .conclusion=="success"
+              and .workflow_id==461485961' >/dev/null
+          curl -fsSL --retry 2 "https://api.github.com/repos/$android/actions/runs/$ANDROID_RUN/jobs?filter=latest&per_page=100" |
+            jq -e '.jobs|length==23 and (map(select(.status=="completed" and .conclusion=="success"))|length==22) and (map(select(.name=="publish-stable" and .conclusion=="skipped"))|length==1)' >/dev/null
+      - name: Download the exact immutable package tested against the older Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LEGACY_RUN/artifacts?per_page=100" |
+            jq -ec --arg name "rak-gateway-209-verified-$GATEWAY_SHA" --arg sha "$LEGACY_SHA" --argjson run "$LEGACY_RUN" '
+              [.artifacts[] | select(.name==$name and .expired==false and .workflow_run.id==$run
+               and .workflow_run.head_sha==$sha and .workflow_run.head_branch=="audit/native-cached-209-backward-compatibility")] |
+              select(length==1) | .[0] | select(.digest|test("^sha256:[a-f0-9]{64}$")) | {id,digest}')"
+          id="$(jq -er .id <<< "$artifact")"
+          digest="$(jq -er .digest <<< "$artifact")"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/rak-verified-download.zip"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/rak-verified-download.zip" | sha256sum --check
+          out="$RUNNER_TEMP/rak-verified"
+          mkdir "$out"
+          python3 - "$RUNNER_TEMP/rak-verified-download.zip" "$out" "$GATEWAY_SHA" <<'PY'
+          import json, pathlib, sys, zipfile
+          path, out, rev = sys.argv[1:]
+          allowed = {"rak_ha-2.0.9.zip", "rak_ha-2.0.9.zip.sha256", "source-sha"}
+          with zipfile.ZipFile(path) as archive:
+              assert len(archive.infolist()) == len(allowed) and set(archive.namelist()) == allowed
+              assert archive.read("source-sha").decode().strip() == rev
+              for name in allowed:
+                  pathlib.Path(out, name).write_bytes(archive.read(name))
+          with zipfile.ZipFile(pathlib.Path(out, "rak_ha-2.0.9.zip")) as package:
+              assert package.testzip() is None
+              assert json.loads(package.read("custom_components/rak_ha/manifest.json"))["version"] == "2.0.9"
+          PY
+          (cd "$out" && sha256sum --check rak_ha-2.0.9.zip.sha256)
+      - name: Publish stable once to the exact tested source tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GATEWAY_BRANCH" --jq .object.sha)" = "$GATEWAY_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/2.0.9" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v2.0.8
+          if git ls-remote --exit-code --tags origin refs/tags/v2.0.9; then
+            echo "Refuse to replace an existing release or tag" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          out="$RUNNER_TEMP/rak-verified"
+          gh release create v2.0.9 --repo "$GITHUB_REPOSITORY" --target "$GATEWAY_SHA" --title 'RAK HA Integration 2.0.9' --notes-file docs/RELEASE_2.0.9.md --latest=true "$out/rak_ha-2.0.9.zip" "$out/rak_ha-2.0.9.zip.sha256"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" |
+            jq -e '.tag_name=="v2.0.9" and (.draft|not) and (.prerelease|not) and any(.assets[]; .name=="rak_ha-2.0.9.zip")'
