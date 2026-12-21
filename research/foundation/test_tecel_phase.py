@@ -282,6 +282,121 @@ class TecelPhaseGateway(IsolatedAsyncioTestCase):
         self.client.send_manual_command.assert_awaited_once()
         self.hass.services.async_call.assert_not_called()
 
+    def _manual_lane(self):
+        import json
+        from custom_components.rak_ha.protocol import Protocol
+        self.client.tecel_autostart_phase_supported = True
+        self.client.manual_command_available.return_value = False
+        token = "b49fb0c7-21e0-4370-94c5-398496f943ab"
+        self.client.manual_tecel_start_generation = Mock(return_value=token)
+        async def submit(device, generation, gateway_authorized):
+            return gateway_authorized() is True
+        self.client.send_manual_tecel_start = AsyncMock(side_effect=submit)
+        self.states["button.start"] = self._state("unavailable")
+        self.session.capabilities = lambda: {"permissions": sorted(self.grants)}
+        protocol = Protocol(None, None, lambda _: True, command_inspection=self.inspection)
+        protocol.session = self.session
+        async def request(op, **args):
+            return await protocol.dispatch(json.dumps(dict(id=protocol.last_id + 1, op=op, **args)).encode())
+        return request, {"action": "start", "authorization_basis": "native_manual_tecel_start_v1",
+                         "proof_generation": token}
+
+    async def test_manual_tecel_prepared_start_ignores_missing_or_torn_telemetry_not_permissions(self):
+        request, args = self._manual_lane()
+        for phase, mode in (("unknown", "unknown"), ("off", "unknown"), ("invalid", "off")):
+            with self.subTest(phase=phase):
+                self._phase(phase, mode, age=900)
+                caps = (await request("capabilities"))["result"]
+                self.assertEqual(caps.get("native_manual_tecel_start"), {
+                    "basis": args["authorization_basis"], "action": "start",
+                    "proof_generation": args["proof_generation"]})
+                self.assertNotIn("start", caps["manual_command_actions"])
+                self.assertNotIn("native_retained_start", caps)
+                self.assertFalse((await request("command.prepare", action="start"))["ok"])
+                with patch("custom_components.rak_ha.source_commands.phase_command",
+                           side_effect=AssertionError("manual Start requested phase")):
+                    offered = (await request("command.prepare", **args))["result"]
+                    self.assertEqual({k:offered[k] for k in args}, args)
+                    self.assertEqual((await request("command.execute", offer_id=offered["offer_id"],
+                                                    confirm=True))["result"]["status"], "sent")
+                    self.assertFalse((await request("command.execute", offer_id=offered["offer_id"],
+                                                    confirm=True))["ok"])
+        self.assertEqual(self.client.send_manual_tecel_start.await_count, 3)
+        self.client.send_manual_command.assert_not_awaited()
+        self.hass.services.async_call.assert_not_called()
+
+    async def test_manual_tecel_negotiated_generation_cannot_transfer_or_downgrade(self):
+        from custom_components.rak_ha.protocol import ProtocolError
+        request, args = self._manual_lane()
+        self.assertFalse((await request("command.prepare", **args))["ok"])
+        self.assertIn("native_manual_tecel_start", (await request("capabilities"))["result"])
+        for change in ({"action":"stop"}, {"proof_generation":"n/a"}, {"device_id":"foreign"},
+                       {"authorization_basis":"typo"}):
+            with self.subTest(change=change), self.assertRaises(ProtocolError):
+                await request("command.prepare", **(args | change))
+        for change in ("revoked", "replaced", "foreign", "disabled", "permissions", "ambiguous",
+                       "starline", "pandora", "zont", "oldcar", "reauth"):
+            current = self.coordinator.client
+            self.assertIn("native_manual_tecel_start", (await request("capabilities"))["result"])
+            if change == "revoked":
+                self.client.manual_tecel_start_generation.return_value = None
+            elif change == "replaced":
+                self.coordinator.client = SimpleNamespace(**vars(current))
+            elif change == "foreign":
+                self.entries["button.start"].device_id = "other"
+            elif change == "disabled":
+                self.entries["button.start"].disabled_by = "user"
+            elif change == "permissions":
+                self.grants.remove("vehicle.read")
+            elif change == "ambiguous":
+                self.coordinator.catalog += [{"device_id":"42"}]
+            elif change == "oldcar":
+                self.client.send_manual_tecel_start = None
+            elif change == "reauth":
+                self.inspection.reset()
+            else:
+                self.client.provider = change
+            with self.subTest(change=change):
+                self.assertFalse((await request("command.prepare", **args))["ok"])
+                if change not in ("replaced","reauth"):
+                    self.assertNotIn("native_manual_tecel_start", (await request("capabilities"))["result"])
+            self.coordinator.client = current
+            self.client.manual_tecel_start_generation.return_value = args["proof_generation"]
+            self.coordinator.catalog = [{"device_id":42}]
+            self.entries["button.start"].device_id = "device"
+            self.entries["button.start"].disabled_by = None
+            self.grants.add("vehicle.read")
+            self.client.provider = "prizrak"
+            if change == "oldcar":
+                self.client.send_manual_tecel_start = AsyncMock(return_value=True)
+        self.client.send_manual_command.assert_not_awaited()
+        self.hass.services.async_call.assert_not_called()
+
+    async def test_manual_tecel_rechecks_ledger_and_locked_dispatch(self):
+        request, args = self._manual_lane()
+        async def revoke(*args):
+            self.grants.remove("command.start")
+            return "attempt"
+        for where in ("ledger", "under_lock"):
+            self.grants.add("command.start")
+            self.assertIn("native_manual_tecel_start", (await request("capabilities"))["result"])
+            offer = (await request("command.prepare", **args))["result"]
+            fired = []
+            async def submit(device, generation, allowed):
+                self.grants.remove("command.start")
+                if allowed():
+                    fired.append(device)
+                return False
+            self.client.send_manual_tecel_start.side_effect = submit
+            self.ledger.async_reserve_manual.side_effect = revoke if where == "ledger" else None
+            result = await request("command.execute", offer_id=offer["offer_id"], confirm=True)
+            self.assertNotEqual(result.get("result", {}).get("status"), "sent")
+            self.assertEqual(fired, [])
+            self.assertFalse((await request("command.execute", offer_id=offer["offer_id"], confirm=True))["ok"])
+        self.client.send_manual_tecel_start.assert_awaited_once()
+        self.client.send_manual_command.assert_not_awaited()
+        self.hass.services.async_call.assert_not_called()
+
 
 if __name__ == "__main__":
     main()

@@ -137,6 +137,81 @@ class SourceProjection(IsolatedAsyncioTestCase):
             client.handle_event_object([{"device_id": 42, "device_state": {"autolaunch": "UnknownSchema"}}])
             self.assertIsNone(self.state(42)["remote_start_phase"]["value"])
 
+    async def test_manual_tecel_from_gateway_to_provider_frame_without_vehicle_state_read(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock
+        from custom_components.rak_ha import EXECUTION_RUNTIME
+        from custom_components.rak_ha.protocol import Protocol
+        from custom_components.rak_ha.source_commands import CommandInspection
+        from custom_components.rak_ha.sessions import SessionError
+
+        client = RakCarClient("fixture@example.invalid", "synthetic",
+                              lambda key, data: self.coordinator.handle_device_update(key, data),
+                              allow_commands=True)
+        client.devices = [{"device_id": 42, "permissions": {"Control": True}, "possible_commands": {
+            "autolaunchOnSettings": False, "autolaunchOffSettings": True, "autolaunchProlongate": True}}]
+        client._session_discovered = client.watch_confirmed = True
+        frames = []
+        async def fake_send(raw):
+            frame = json.loads(raw.rstrip("\x1e"))
+            frames.append(frame)
+            # Fake transport ACK. The real Car/Gateway handling must not treat it as engine state.
+            await client._handle_record({"type":3, "invocationId":frame["invocationId"], "result":True})
+        client.websocket = SimpleNamespace(send=fake_send)
+        client._schedule_command_refresh = Mock()  # Never run post-dispatch provider traffic in this harness.
+        self.bind(client, 42)
+        def event(**fields):
+            client.handle_event_object([{"device_id":42, "device_state":fields}])
+        event(autolaunch="EnabledNormalStop")
+        event(ignition_switch="EngineOffNoKey", rpm=0, connection_state="ConnectFailed", connected=True)
+        self.state(42)
+        entity = "button.rak_car_42_autolaunch_on"
+        self.registry[entity] = SimpleNamespace(domain="button", platform="rak_car", unique_id="rak_car_42_autolaunch_on",
+                                                disabled_by=None, device_id="device", config_entry_id="source")
+        self.hass.states.async_set(entity, "unavailable")
+        self.enterContext(patch("custom_components.rak_ha.source_commands.active_binding", return_value=True))
+        self.hass.data[EXECUTION_RUNTIME] = SimpleNamespace(ready=True, async_reserve_manual=AsyncMock(return_value="attempt"),
+                                                            async_finish=AsyncMock())
+        grants = {"vehicle.read","command.start"}
+        def authorize(permission):
+            if permission not in grants:
+                raise SessionError("denied")
+            return "gateway"
+        protocol = Protocol(None, None, lambda _:True, command_inspection=CommandInspection(self.hass))
+        protocol.session = SimpleNamespace(authorized_entry=authorize, permits=grants.__contains__,
+                                           capabilities=lambda:{"permissions":sorted(grants)}, connection_id="session")
+        async def read(op, **args):
+            result = await protocol.dispatch(json.dumps(dict(id=protocol.last_id+1, op=op, **args)).encode())
+            return result
+        async def marker():
+            return (await read("capabilities"))["result"].get("native_manual_tecel_start")
+        offer = await marker()
+        if not hasattr(client, "manual_tecel_start_generation"):
+            self.assertNotEqual(environ.get("RAK_CAR_MANUAL_START_EXPECTED"), "1")
+            self.assertIsNone(offer)
+            self.assertEqual(frames, [])
+            return
+        self.assertIsNotNone(offer)
+        event(ignition_switch="EngineStarted")
+        event(ignition_switch="unknown")
+        self.assertIsNone(await marker())  # unreliable replacement never clears the running veto
+        event(ignition_switch="EngineOffNoKey")
+        offer2 = await marker()
+        self.assertNotEqual(offer2["proof_generation"], offer["proof_generation"])
+        self.assertEqual(frames, [])
+        state_before = dict(client.field_observed_at[42])
+        result = await read("command.prepare", action="start", authorization_basis=offer2["basis"],
+                            proof_generation=offer2["proof_generation"])
+        prepared = result["result"]
+        self.assertEqual(frames, [])
+        result = await read("command.execute", offer_id=prepared["offer_id"], confirm=True)
+        self.assertEqual(result["result"]["status"], "sent")
+        self.assertFalse((await read("command.execute", offer_id=prepared["offer_id"], confirm=True))["ok"])
+        self.assertEqual([(frame["target"],frame["arguments"]) for frame in frames], [("AutolaunchOn",[{"device_id":42}])])
+        self.assertEqual(state_before, client.field_observed_at[42])
+        self.assertIsNone(await marker())
+
     async def test_starline_wire_keeps_legacy_alias_and_exact_seconds(self):
         client, key = self.external(StarlineClient, "starline")
         now = int(time())

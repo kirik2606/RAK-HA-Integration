@@ -12,7 +12,7 @@ from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
 from .commands import CommandDenied
-from .const import NATIVE_CACHED_AUTOSTART, NATIVE_RETAINED_START
+from .const import NATIVE_CACHED_AUTOSTART, NATIVE_MANUAL_TECEL_START, NATIVE_RETAINED_START
 from .scenario_ownership import OwnershipError
 from .scenario_catalog import SCHEMA_VERSION
 from .sensor_catalog import VERSION as SENSOR_CATALOG_VERSION
@@ -95,16 +95,16 @@ def decode_request(raw):
         has_basis = "authorization_basis" in value
         exact_basis = (op == "command.prepare"
                        and value.get("authorization_basis") == NATIVE_CACHED_AUTOSTART)
-        retained_basis = (op == "command.prepare" and value.get("action") == "start"
-                          and value.get("authorization_basis") == NATIVE_RETAINED_START
+        generation_basis = (op == "command.prepare" and value.get("action") == "start"
+                          and value.get("authorization_basis") in (NATIVE_RETAINED_START, NATIVE_MANUAL_TECEL_START)
                           and isinstance(value.get("proof_generation"), str)
                           and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
                                            value["proof_generation"]) is not None)
         if (not isinstance(op, str) or op not in _OPERATIONS
                 or type(rid) is not int or not 1 <= rid <= 2147483647
-                or (has_basis and not (exact_basis or retained_basis))
+                or (has_basis and not (exact_basis or generation_basis))
                 or set(value) != {"id", "op"} | _OPERATIONS[op]
-                    | ({"authorization_basis", "proof_generation"} if retained_basis
+                    | ({"authorization_basis", "proof_generation"} if generation_basis
                        else {"authorization_basis"} if exact_basis else set())
                 or any(not valid_argument(k, value[k]) for k in _OPERATIONS[op])):
             raise ValueError
@@ -232,6 +232,11 @@ class Protocol:
                         retained = retained_offer(self.session)
                         if retained is not None:
                             result["native_retained_start"] = retained
+                    manual_offer = getattr(self.command_inspection, "native_manual_tecel_start_offer", None)
+                    if callable(manual_offer):
+                        manual = manual_offer(self.session)
+                        if manual is not None:
+                            result["native_manual_tecel_start"] = manual
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
@@ -297,6 +302,11 @@ class Protocol:
                     raise TelemetryUnavailable
                 if request.get("authorization_basis") == NATIVE_CACHED_AUTOSTART:
                     result = self.command_inspection.prepare(self.session, request["action"], native_cached=True)
+                elif request.get("authorization_basis") == NATIVE_MANUAL_TECEL_START:
+                    prepare = getattr(self.command_inspection, "prepare_manual_tecel_start", None)
+                    if not callable(prepare):
+                        raise CommandDenied
+                    result = prepare(self.session, request["proof_generation"])
                 elif request.get("authorization_basis") == NATIVE_RETAINED_START:
                     result = self.command_inspection.prepare(self.session, request["action"], native_retained=True,
                                                              proof_generation=request["proof_generation"])

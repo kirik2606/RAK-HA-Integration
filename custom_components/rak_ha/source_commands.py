@@ -1,9 +1,12 @@
 """Fixed source button mapping and explicit manual requests; no automatic sending."""
+from dataclasses import dataclass, field
+
 from . import active_binding, EXECUTION_RUNTIME
 from .const import (CONF_SOURCE_ID, CONF_SOURCE_ENTRY, NATIVE_CACHED_AUTOSTART,
-                    NATIVE_RETAINED_START, PRIMARY_SOURCE_DOMAIN, source_domain)
+                    NATIVE_MANUAL_TECEL_START, NATIVE_RETAINED_START, CONF_DEVICE_ID, PRIMARY_SOURCE_DOMAIN, source_domain)
 from .commands import CommandExecutor, CommandDenied
 from .execution import EXTRA_ACTIONS, vehicle_scope
+from .security_store import canonical_uuid
 from .sessions import SessionError
 from .telemetry import (Field, TelemetryUnavailable, exact_phase_source, native_cached_phase_current,
                         phase_car_client, phase_command, phase_provider, phase_registered, resolve_entity,
@@ -126,6 +129,20 @@ def manual_session_target(hass, binding, action):
     return (client, device, command) if client.manual_command_available(device, command) is True else None
 
 
+@dataclass(frozen=True, slots=True)
+class _ManualTecelRoute:
+    """Local identity, held strongly until confirmation, never sent to the phone."""
+    entry: str
+    source_entry: str
+    registry_device: str
+    scope: str
+    entity: str
+    device_type: type
+    device: int | str
+    client_id: int
+    client: object = field(compare=False)
+
+
 class CommandInspection:
     """One instance per connection; all connections share a per-car busy set."""
 
@@ -133,12 +150,14 @@ class CommandInspection:
         self.hass = hass
         self.executor = None
         self.session = None
+        self._negotiated_manual_start = None
 
     def reset(self):
         if self.executor is not None:
             self.executor.offers.clear()
         self.executor = None
         self.session = None
+        self._negotiated_manual_start = None
 
     def _target(self, session, action, *, extension_readiness=True, native_cached=False, native_retained=False, proof_generation=None):
         if action not in COMMAND_FIELDS:
@@ -299,6 +318,83 @@ class CommandInspection:
             except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
                 continue
         return actions
+
+    def _manual_tecel_route(self, session):
+        """Resolve only a registered, enabled command on this authorized Car binding."""
+        entry_id = session.authorized_entry("command.start")
+        if session.authorized_entry("vehicle.read") != entry_id or not active_binding(self.hass, entry_id):
+            raise CommandDenied
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry is None:
+            raise CommandDenied
+        data = entry.data
+        target = exact_phase_source(self.hass, data)
+        entity = resolve_entity(self.hass, data, COMMAND_FIELDS["start"])
+        if target is None or entity is None:
+            raise CommandDenied
+        client, device = target
+        if (phase_provider(client) != "prizrak" or not command_session_independent(self.hass, data)
+                or not callable(getattr(client, "manual_tecel_start_generation", None))
+                or not callable(getattr(client, "send_manual_tecel_start", None))):
+            raise CommandDenied
+        return _ManualTecelRoute(entry_id, data[CONF_SOURCE_ENTRY], data[CONF_DEVICE_ID],
+            vehicle_scope(data[CONF_SOURCE_ID]), entity, type(device), device, id(client), client)
+
+    @staticmethod
+    def _manual_generation(route):
+        # Adapter owns actual provider authority, explicit vetoes and source-session
+        # lifecycle. A token is not evidence that the physical engine is off.
+        return canonical_uuid(route.client.manual_tecel_start_generation(route.device))
+
+    def native_manual_tecel_start_offer(self, session):
+        self._negotiated_manual_start = None
+        try:
+            ledger = self._ledger()
+            route = self._manual_tecel_route(session)
+            if route.scope in self.hass.data.get("rak_ha.manual_command_busy", ()):
+                return None
+            generation = self._manual_generation(route)
+            self._negotiated_manual_start = (session, route, ledger, generation)
+            return {"basis": NATIVE_MANUAL_TECEL_START, "action": "start",
+                    "proof_generation": generation}
+        except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
+            return None
+
+    def prepare_manual_tecel_start(self, session, generation):
+        negotiated = self._negotiated_manual_start
+        if negotiated is None or negotiated[0] is not session or negotiated[3] != generation:
+            raise CommandDenied
+        _, route, ledger, _ = negotiated
+
+        def bound():
+            try:
+                return (self.session is session and self.executor is executor and self._ledger() is ledger
+                        and self._manual_tecel_route(session) == route)
+            except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
+                return False
+
+        def authorize(owner, scope, action):
+            if owner != session.connection_id or scope != route.scope or action != "start" or not bound():
+                return False
+            try:
+                return self._manual_generation(route) == generation
+            except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
+                return False
+
+        async def send(scope, action):
+            if not authorize(session.connection_id, scope, action):
+                raise CommandDenied
+            # The adapter repeats its provider/vehicle checks under its I/O lock,
+            # then calls bound() there to catch concurrent HA revocation/rebinding.
+            return await route.client.send_manual_tecel_start(route.device, generation, bound) is True
+
+        self.reset()
+        executor = CommandExecutor(ledger, authorize, lambda scope, action: True, send)
+        executor.busy = self.hass.data.setdefault("rak_ha.manual_command_busy", set())
+        self.session, self.executor = session, executor
+        offer = executor.offer(session.connection_id, route.scope, "start")
+        return {"action": "start", "offer_id": offer, "expires_in": 30,
+                "authorization_basis": NATIVE_MANUAL_TECEL_START, "proof_generation": generation}
 
     def native_retained_start_offer(self, session):
         try:
