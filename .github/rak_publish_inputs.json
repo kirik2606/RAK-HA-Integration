@@ -1,0 +1,113 @@
+{
+  "repo": "kirik2606/RAK-HA-Integration",
+  "prior_latest": "v2.0.10",
+  "tag": "v2.0.11",
+  "version": "2.0.11",
+  "title": "RAK HA Integration 2.0.11",
+  "branch": "audit/stable-2.0.11-20261221",
+  "head_sha": "64649504dd9752e916ddca28f3f403209c1c2acc",
+  "expected_parents": [
+    "c8f28c3956c5d826f53ed73a4c984f30bff73533",
+    "8bc748637ad1f24f29525562be49f36f8b532d9f"
+  ],
+  "run_id": 50741338835,
+  "workflow_file": "validate-stable-2.0.11.yml",
+  "required_jobs": [
+    "marketplace-validation",
+    "validated-package",
+    "Exact Car 2.0.7 with Gateway 2.0.11",
+    "Exact Car 2.0.8 with Gateway 2.0.11"
+  ],
+  "parallel_gates": [
+    [
+      50741338805,
+      [
+        "foundation"
+      ]
+    ],
+    [
+      50741338848,
+      [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    ],
+    [
+      50741338780,
+      [
+        "hassfest"
+      ]
+    ]
+  ],
+  "artifact_id": 17412247584,
+  "artifact_name": "rak-gateway-211-candidate-64649504dd9752e916ddca28f3f403209c1c2acc",
+  "outer_zip_sha256": "8b60e051d42b4e8ac75bbca34e6f2f0cc18e1a2b5346a60328d1c840f5312e92",
+  "asset": "rak_ha-2.0.11.zip",
+  "asset_size": 112371,
+  "asset_sha256": "fe92d1960047aebf7f8fe9a27ef13fca7ebdd928deeaa84fe9850194f95d81cf",
+  "manifest_in_asset": "custom_components/rak_ha/manifest.json",
+  "notes_at_candidate": "docs/RELEASE_2.0.11.md",
+  "draft_id": 490824396,
+  "prior_sha": "35c5570d0d4d4f38040db6538c6e0763ef31ad26",
+  "gates": [
+    {
+      "id": 50741338835,
+      "workflow_id": 462114913,
+      "sha": "64649504dd9752e916ddca28f3f403209c1c2acc",
+      "branch": "audit/stable-2.0.11-20261221",
+      "jobs": [
+        "marketplace-validation",
+        "validated-package",
+        "Exact Car 2.0.7 with Gateway 2.0.11",
+        "Exact Car 2.0.8 with Gateway 2.0.11"
+      ]
+    },
+    {
+      "id": 50748534628,
+      "workflow_id": 462158399,
+      "sha": "2d22f8f2bb840d3c1d3b632cd34f0c119daa073f",
+      "branch": "audit/draft-2.0.11-20261221",
+      "jobs": [
+        "preflight",
+        "stage-private-draft"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": 914511675,
+      "name": "rak_ha-2.0.11.zip",
+      "size": 112371,
+      "sha256": "fe92d1960047aebf7f8fe9a27ef13fca7ebdd928deeaa84fe9850194f95d81cf"
+    },
+    {
+      "id": 914511749,
+      "name": "rak_ha-2.0.11.zip.sha256",
+      "size": 84,
+      "sha256": "7bc5856dede50d42d26fd71febb3f91a36807aa1c6f72bfe6333fb9844ad42c7"
+    }
+  ],
+  "launcher_branch": "audit/go-stable-2.0.11-20261221",
+  "release_gate": "EXACT-STABLE-v2.0.11-490824396",
+  "requires_public": {
+    "repo": "kirik2606/RAK-Car-Integration",
+    "tag": "v2.0.8",
+    "draft_id": 490824364,
+    "head_sha": "38ec6f9f24266bcaa590b3df373e56e5bb42d497",
+    "assets": [
+      {
+        "id": 914511524,
+        "name": "rak_car.zip",
+        "size": 125178,
+        "sha256": "c8f39b9acf7dc86afe6e68e618b158aeb8b9429097e3774f66eb7f6b25c5dc06"
+      },
+      {
+        "id": 914511586,
+        "name": "rak_car.zip.sha256",
+        "size": 78,
+        "sha256": "3314ae0cc46858e7a795e642219373833e6cccade4741b9cfc8af94fd6bde6e6"
+      }
+    ]
+  }
+}
