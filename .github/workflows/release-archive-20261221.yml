@@ -1,0 +1,113 @@
+name: Backup release catalog without publication
+on:
+  push:
+    branches: [maintenance/release-archive-20261221]
+    paths: [.github/workflows/release-archive-20261221.yml]
+permissions:
+  contents: write
+concurrency:
+  group: release-archive-20261221
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/maintenance/release-archive-20261221' && github.repository == 'kirik2606/RAK-HA-Integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: kirik2606/RAK-HA-Integration
+      SOURCE_SHA: 64649504dd9752e916ddca28f3f403209c1c2acc
+    steps:
+      - name: Back up and verify all current public releases before cleanup
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          EXPECTED_LATEST="v2.0.11"
+          EXPECTED_IDS=[490824396,490226094,490186008,489960292,489097969,488729467,488476747,487958855,487521575,486971569,486345016,485435230,485423954,485423436,485414235,485281638,478762083,478549511,478276976,476572400,476434543,476382800,476277756,476239479,475845342,475730082,475398749]
+          EXPECTED_ASSETS=54
+          import concurrent.futures, hashlib, json, os, re, subprocess, tarfile
+          from pathlib import Path
+          from urllib.parse import urlparse
+          repo=os.environ["GH_REPO"]
+          stable=os.environ["SOURCE_SHA"]
+          archive_tag="release-archive-2026-12-21"
+          assert re.fullmatch(r"kirik2606/(RAK-HA|RAK-Car-Integration|RAK-HA-Integration)",repo)
+          assert re.fullmatch(r"[a-f0-9]{40}",stable)
+          def gh(*args, data=None):
+              return subprocess.check_output(["gh","api",*args],input=None if data is None else json.dumps(data).encode())
+          def doc(endpoint):
+              return json.loads(gh(endpoint))
+          def releases():
+              return [r for page in json.loads(gh("--paginate","--slurp",f"repos/{repo}/releases?per_page=100")) for r in page]
+          def sha256(p):
+              with p.open("rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+          rels=releases()
+          assert not any(r["tag_name"]==archive_tag for r in rels)
+          assert doc(f"repos/{repo}/releases/latest")["tag_name"] == EXPECTED_LATEST
+          selected=[r for r in rels if not r["draft"]]
+          assert sorted(r["id"] for r in selected)==sorted(EXPECTED_IDS), "Published catalog changed; refuse to archive mismatched snapshot"
+          root=Path("backup")
+          root.mkdir()
+          jobs=[]
+          tags={}
+          for r in selected:
+              tag=r["tag_name"]
+              assert re.fullmatch(r"[A-Za-z0-9._-]+",tag) and tag not in [".",".."]
+              ref=doc(f"repos/{repo}/git/ref/tags/{tag}")
+              obj=ref["object"]
+              assert obj["type"] in ["commit","tag"] and re.fullmatch(r"[a-f0-9]{40}",obj["sha"])
+              tags[tag]=ref
+              dest=root/tag
+              dest.mkdir()
+              (dest/"release.json").write_text(json.dumps(r,ensure_ascii=False,indent=2))
+              (dest/"assets").mkdir()
+              for a in r["assets"]:
+                  jobs.append((tag,a,dest/"assets"))
+          def download(entry):
+              tag,a,dest=entry
+              name=a["name"]
+              assert re.fullmatch(r"[A-Za-z0-9._+-]+",name) and name not in [".",".."]
+              expected=a["digest"].removeprefix("sha256:")
+              assert re.fullmatch(r"[a-f0-9]{64}",expected)
+              url=a["browser_download_url"]
+              got=urlparse(url)
+              assert got.scheme=="https" and got.netloc=="github.com" and got.path.startswith(f"/{repo}/releases/download/{tag}/")
+              path=dest/name
+              subprocess.run(["curl","-fLsS","--retry","3","--retry-delay","1","--max-time","240","--proto","=https","--proto-redir","=https","-o",str(path),url],check=True)
+              assert path.stat().st_size==a["size"] and sha256(path)==expected, f"Size or digest mismatch: {tag}/{name}"
+              return {"tag":tag,"name":name,"id":a["id"],"size":a["size"],"sha256":expected}
+          assert len(jobs)==EXPECTED_ASSETS
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex: items=list(ex.map(download,jobs))
+          manifest={"repository":repo,"latest":EXPECTED_LATEST,"stable_source":stable,"tags":tags,"assets":items,"release_ids":EXPECTED_IDS}
+          (root/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+          (root/"RESTORE.txt").write_text("For each requested release, first verify the existing Git tag against manifest.json. Recreate only the release object with the original title, body, prerelease flag and preserved assets, then upload and compare recorded SHA-256 values. Preserve the current Latest. Original timestamps and download counters are GitHub-managed and cannot be restored.\n")
+          pack=Path(f"{repo.split('/')[1]}-release-archive-2026-12-21.tar")
+          with tarfile.open(pack,"w",format=tarfile.PAX_FORMAT) as t:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file(): t.add(p,arcname=p.relative_to(root),recursive=False)
+          with tarfile.open(pack,"r") as t:
+              for a in items:
+                  f=t.extractfile(f"{a['tag']}/assets/{a['name']}")
+                  assert hashlib.file_digest(f,"sha256").hexdigest()==a["sha256"]
+          digest=sha256(pack)
+          sidecar=Path(pack.name+".sha256")
+          sidecar.write_text(f"{digest}  {pack.name}\n")
+          body=f"Private recovery copy of {len(selected)} published release entries and {len(items)} byte-verified assets before release-catalog cleanup. Original Git tag refs, release notes, and restoration instructions are in the archive. Keep this release as a draft. Do not publish or mark Latest."
+          d=json.loads(gh("-X","POST",f"repos/{repo}/releases","--input","-",data={"tag_name":archive_tag,"target_commitish":stable,"name":"RAK release recovery archive · 2026-12-21","body":body,"draft":True,"prerelease":False,"make_latest":"false"}))
+          assert d["draft"] and not d["prerelease"] and d["tag_name"]==archive_tag
+          for f in [pack,sidecar]:
+              subprocess.run(["gh","release","upload",archive_tag,str(f),"--repo",repo],check=True)
+          rd=doc(f"repos/{repo}/releases/{d['id']}")
+          assert rd["draft"] and rd["tag_name"]==archive_tag
+          db={a["name"]:a for a in rd["assets"]}
+          assert set(db)=={pack.name,sidecar.name}
+          for f in [pack,sidecar]:
+              entry=db[f.name]
+              assert entry["size"]==f.stat().st_size and entry["digest"]=="sha256:"+sha256(f)
+              copy=f.with_suffix(f.suffix+".readback")
+              with copy.open("wb") as w:
+                  subprocess.run(["gh","api","-H","Accept: application/octet-stream",f"repos/{repo}/releases/assets/{entry['id']}"],stdout=w,check=True)
+              assert sha256(copy)==sha256(f), f"Archive readback mismatch for {f.name}"
+          assert doc(f"repos/{repo}/releases/latest")["tag_name"] == EXPECTED_LATEST
+          print(json.dumps({"archive_id":d["id"],"archive_tag":archive_tag,"archive_sha256":digest,"archive_bytes":pack.stat().st_size,"archive_assets":len(items),"archived_releases":len(selected)}))
+          PY
