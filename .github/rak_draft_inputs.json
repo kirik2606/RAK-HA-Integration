@@ -1,0 +1,54 @@
+{
+  "repo": "kirik2606/RAK-HA-Integration",
+  "prior_latest": "v2.0.10",
+  "tag": "v2.0.11",
+  "version": "2.0.11",
+  "title": "RAK HA Integration 2.0.11",
+  "branch": "audit/stable-2.0.11-20261221",
+  "head_sha": "64649504dd9752e916ddca28f3f403209c1c2acc",
+  "expected_parents": [
+    "c8f28c3956c5d826f53ed73a4c984f30bff73533",
+    "8bc748637ad1f24f29525562be49f36f8b532d9f"
+  ],
+  "run_id": 50741338835,
+  "workflow_file": "validate-stable-2.0.11.yml",
+  "required_jobs": [
+    "marketplace-validation",
+    "validated-package",
+    "Exact Car 2.0.7 with Gateway 2.0.11",
+    "Exact Car 2.0.8 with Gateway 2.0.11"
+  ],
+  "parallel_gates": [
+    [
+      50741338805,
+      [
+        "foundation"
+      ]
+    ],
+    [
+      50741338848,
+      [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    ],
+    [
+      50741338780,
+      [
+        "hassfest"
+      ]
+    ]
+  ],
+  "artifact_id": 17412247584,
+  "artifact_name": "rak-gateway-211-candidate-64649504dd9752e916ddca28f3f403209c1c2acc",
+  "outer_zip_sha256": "8b60e051d42b4e8ac75bbca34e6f2f0cc18e1a2b5346a60328d1c840f5312e92",
+  "asset": "rak_ha-2.0.11.zip",
+  "asset_size": 112371,
+  "asset_sha256": "fe92d1960047aebf7f8fe9a27ef13fca7ebdd928deeaa84fe9850194f95d81cf",
+  "manifest_in_asset": "custom_components/rak_ha/manifest.json",
+  "notes_at_candidate": "docs/RELEASE_2.0.11.md",
+  "workflow_id": 462114913,
+  "domain": "rak_ha",
+  "draft_branch": "audit/draft-2.0.11-20261221"
+}
