@@ -133,6 +133,15 @@ def public_readback(api, opts):
           f"target={opts['head_sha']} sha256={opts['asset_sha256']} latest=true",flush=True)
 
 
+def verify_public_absence_and_prior_latest(api, opts):
+    require(read_tag(api,opts['repo'],opts['tag'],absent_ok=True) is None,'Target tag unexpectedly exists')
+    api.call(opts['repo'],'/releases/tags/'+opts['tag'],auth=False,statuses=(404,))
+    latest=api.get(opts['repo'],'/releases/latest',auth=False)
+    require((latest['tag_name'],latest['draft'],latest['prerelease'])==(opts['prior_latest'],False,False) and
+            latest['published_at'] is not None and read_tag(api,opts['repo'],opts['prior_latest'])==opts['prior_sha'],
+            'Prior latest stable or its tag has changed')
+
+
 def inspect_current(api, opts):
     path=f"/releases/{opts['draft_id']}"
     release=api.get(opts['repo'],path)
@@ -141,12 +150,7 @@ def inspect_current(api, opts):
         public_readback(api,opts)
         return 'public'
     require(release['draft'] is True and release['published_at'] is None,'Invalid draft state')
-    require(read_tag(api,opts['repo'],opts['tag'],absent_ok=True) is None,'Target tag unexpectedly exists')
-    api.call(opts['repo'],'/releases/tags/'+opts['tag'],auth=False,statuses=(404,))
-    latest=api.get(opts['repo'],'/releases/latest',auth=False)
-    require((latest['tag_name'],latest['draft'],latest['prerelease'])==(opts['prior_latest'],False,False) and
-            latest['published_at'] is not None and read_tag(api,opts['repo'],opts['prior_latest'])==opts['prior_sha'],
-            'Prior latest stable or its tag has changed')
+    verify_public_absence_and_prior_latest(api,opts)
     return 'draft'
 
 
@@ -154,14 +158,25 @@ def run(api, opts, mode):
     verify_source_runs(api,opts)
     if 'requires_public' in opts:
         verify_dependency(api,opts['requires_public'])
+    if mode=='verify':
+        # GitHub requires repository write/push access even to read a private
+        # draft. Do not grant the preflight write access: check source/stage
+        # evidence and public absence here, then reverify private bytes in the
+        # only write-scoped job before the single exact PATCH.
+        current=read_tag(api,opts['repo'],opts['tag'],absent_ok=True)
+        if current is None:
+            verify_public_absence_and_prior_latest(api,opts)
+            print(f"PUBLIC-PREFLIGHT-PASSED repo={opts['repo']} tag={opts['tag']}",flush=True)
+        else:
+            require(current==opts['head_sha'],'Public tag points to another commit')
+            public_readback(api,opts)
+        return
+    require(mode=='publish','Unrecognized mode')
     if inspect_current(api,opts)=='public':
         return  # Idempotent exact replay, no PATCH.
     verify_assets(api,opts,public=False)
     print(f"DRAFT-VERIFIED repo={opts['repo']} release={opts['draft_id']} tag={opts['tag']} "
           f"target={opts['head_sha']} sha256={opts['asset_sha256']}",flush=True)
-    if mode=='verify':
-        return
-    require(mode=='publish','Unrecognized mode')
     if inspect_current(api,opts)=='public':
         return  # Another authorized coordinator may have published while we read bytes.
     # No creation, asset upload, ref patch, main push or automatic deletion is supported.

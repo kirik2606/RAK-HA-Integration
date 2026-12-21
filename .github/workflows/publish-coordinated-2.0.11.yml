@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Verify the exact private draft and unchanged release state (read-only)
+      - name: Verify exact CI and unchanged public release state (read-only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/rak_publish_verified_draft.py verify .github/rak_publish_inputs.json
