@@ -1,0 +1,114 @@
+name: Validate release cleanup without deletion
+on:
+  push:
+    branches: [maintenance/release-archive-20261221]
+    paths: [.github/workflows/release-cleanup-preview-20261221.yml]
+permissions:
+  contents: write
+concurrency:
+  group: release-archive-20261221
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/maintenance/release-archive-20261221' && github.repository == 'kirik2606/RAK-HA-Integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: kirik2606/RAK-HA-Integration
+    steps:
+      - name: Check exact live release objects, Git tags, and verified backup
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          APPLY=False
+          EXPECTED_REPO="kirik2606/RAK-HA-Integration"
+          KEEP=["v1.0.6","v2.0.0","v2.0.1","v2.0.4","v2.0.4rc5","v2.0.4rc6","v2.0.4rc7","v2.0.10","v2.0.11"]
+          BACKUP_ID=490865553
+          BACKUP_ASSETS=[[914671263,3051520,"sha256:e81c4cfbc89f2ae086b46f8a099d045e52ed0040d431fa3a59897c44da2da0eb"],[914671340,116,"sha256:e2bcd79551c5dcfd535ec6f9cee7e5a2f8dacc20ce2f8f94a409ad484d115c8f"]]
+          LATEST_TAG="v2.0.11"
+          LATEST_ID=490824396
+          LATEST_SHA="64649504dd9752e916ddca28f3f403209c1c2acc"
+          TO_REMOVE=[490186008,489960292,489097969,488729467,488476747,487958855,485423954,485423436,485414235,485281638,478762083,478549511,476382800,476277756,476239479,475845342,475730082,475398749]
+          SNAPSHOT={
+          490824396: ["v2.0.11", False, [[914511675,112371,"sha256:fe92d1960047aebf7f8fe9a27ef13fca7ebdd928deeaa84fe9850194f95d81cf"],[914511749,84,"sha256:7bc5856dede50d42d26fd71febb3f91a36807aa1c6f72bfe6333fb9844ad42c7"]]],
+          490226094: ["v2.0.10", False, [[911677642,111570,"sha256:529a4b418db17765dff03726b7b40da8ccde48c728adbb389a5efd7e25d6f549"],[911677641,84,"sha256:0ba838868c389a9f1a10c09915dd2fd21c8b174b01d137bf8f1bb2b737ec947d"]]],
+          490186008: ["v2.0.9", False, [[911481453,111381,"sha256:fe2739a7a56089ffa4d1935e621a1c90f62c00b6f0c8100f3d5c7628e160b2cd"],[911481457,83,"sha256:5dac4388fad93811c71e65821387ca2e0b20980e4d9a86359ad3792e123abcce"]]],
+          489960292: ["v2.0.8", False, [[910363019,110691,"sha256:f8b37baef9ae6ff4595031574fee371ac9ae97ade3fc38ec67b0fcbd1acf8dab"],[910363016,83,"sha256:2d30284dadc7eed4faa9e99257a7853dbfe0ce340c2d5b362449fb3127f3843d"]]],
+          489097969: ["v2.0.7", False, [[906039665,108886,"sha256:48c985ba1a46dfe9f2ef7627b7df6eeb97f1be007c23ed0ea3b264a7f9fc9f6d"],[906039670,83,"sha256:7c95edc574fbff62a001a2a5397e61a600008d1bbd472897288acc98f2c7ee47"]]],
+          488729467: ["v2.0.6", False, [[904175957,105989,"sha256:4d4e45ad685421643e956e81929746195add08fc3f950d2ee4d7e7ef9f25c794"],[904175956,83,"sha256:7a4dccdc3bce6dbf2ab512ce4dab883a61955cf6ac56007e922ff3bb969f7d58"]]],
+          488476747: ["v2.0.6rc1", True, [[903021091,105992,"sha256:2d7713f5a1dc087e4ee7ce88ecaa874b75fb50f59f11ee6d23c710f2d6435da7"],[903021090,86,"sha256:9bc847fa17e834371eccc5a6724011540e37b1db23cbe4dc7bdb36ad4e325e0a"]]],
+          487958855: ["v2.0.5", False, [[901301940,105605,"sha256:c60838815798be01299c661326800924f89609986ac79a7865c95b5c5f320ee1"],[901301937,83,"sha256:75199913c9b07811159c86ea2f2594020e7a210e13fda7608e6dd40ab5dbe63d"]]],
+          487521575: ["v2.0.4", False, [[899869621,105502,"sha256:6ee49e2597923588c52dcf30851abb034fdaaf15a46711c3dbe76fa8367193ed"],[899869622,83,"sha256:48d09e102ab515b6e78fa5cc82f93f96ee4cdadd19b22677620b2a118107a3d6"]]],
+          486971569: ["v2.0.4rc7", True, [[897658911,104819,"sha256:7f09d95cda856fb7d09f8cd1499597221e86fe3760ca3606f1b1f9f01c622b21"],[897658916,86,"sha256:a22b7621b61851102a4edbe34ba1751bd0fa2557338dae08400057985535bc19"]]],
+          486345016: ["v2.0.4rc6", True, [[895761604,104199,"sha256:baeb5aefa233ca008c9f832ad450a7cdd4c51e01e7362b44c49c766dbd3b5381"],[895761603,86,"sha256:cdfdff9b7c0f14eb2a18cb6033c17b2520e1a55bf306882418a57dabe77a3a56"]]],
+          485435230: ["v2.0.4rc5", True, [[892377556,103364,"sha256:3c0310cd6273af9e73b2413101530c028b83256c057bc680a9436bccc082397a"],[892377560,86,"sha256:ee2854c507685544ac61598aaa0afc609bfec5d54a3a8c8c8f1a02bde82400dd"]]],
+          485423954: ["v2.0.4rc4", True, [[892336722,103321,"sha256:f018b4f3f3d12215a1d4c81603c4e8b7974a2dcc7d2b53973cff220f51339100"],[892336723,86,"sha256:37896f7ec6459107174a17f6a353e4b435ebfe230f251a774a2ad2a5744b253c"]]],
+          485423436: ["v2.0.4rc3", True, [[892335106,103203,"sha256:a783b2fd0cc5a4785086331f36cd362c675b11efe50c79e16360aab39034a689"],[892335097,86,"sha256:6fcec94140ba493f4b00fb615b21dd832eaba09f4326ed42ccdd792b691485ff"]]],
+          485414235: ["v2.0.4rc2", True, [[892301145,103164,"sha256:397dc74ff6ad6d50b17488fc4ee8209a1aba1c501df6b1025256aa4a7945e364"],[892301143,86,"sha256:7f4c93fd181daacb28a1bea79cd4dff4e73448323f28de7ea7ca1db70b7753fa"]]],
+          485281638: ["v2.0.4rc1", True, [[891890872,102770,"sha256:daa668dc31d3957080b170d1212e4c520dae169ea1078c221bd9daf0522c4455"],[891890870,86,"sha256:122c8bf381fb845bcd3e885f8dc0c78949914cd9b8874d4fb5fa89385527075a"]]],
+          478762083: ["v2.0.3", False, [[866983098,101892,"sha256:f57ec9bb08ba3f6cd46d199aed767354764f66f1f98a3e80765a6ee25e61a80a"],[866983099,83,"sha256:15d60848564c397d529600ed78d839b1577107d814e8ba292b99c7c7305b1873"]]],
+          478549511: ["v2.0.2", False, [[866375575,101419,"sha256:8eff4eaf77dce0502f61c3446d4665c7471f4594434f3805fff03ac827f914b9"],[866375573,83,"sha256:f803216c43de65fd349189e052bc6afbaf5377708aa3aa7ba8551f86c67a1fb2"]]],
+          478276976: ["v2.0.1", False, [[865630058,100365,"sha256:9f58ebef7b3ade81c3695fdee16a30c75bb2d269b8ef644faa950a13d08c5707"],[865630050,83,"sha256:6df175ee81e52720f2fec6e42002b857930fd425bff98bc56c033ec534712e42"]]],
+          476572400: ["v2.0.0", False, [[860087371,89236,"sha256:3559fcc9b16a207849aee9405bf8a2c8ca040181533c7b329f48653fd8b2b149"],[860087374,83,"sha256:074d21f401ceb8bb998e63d3c53660b30551d5402b0d210c3a8226633849e9c0"]]],
+          476434543: ["v1.0.6", False, [[859636357,87909,"sha256:7ac481a1470cf2e45e5231a948458a5501eebd641b1bd6b0f4461fc4b225cb72"],[859636362,83,"sha256:0ebf9f42b5260232f589316094f87146b6a87c0ed4feff4451cf8b770f6ccbc8"]]],
+          476382800: ["v1.0.5", False, [[859465848,85380,"sha256:d933fe97eb72cf6be7825aaec7b22637792747f399600bf07bf299a44709905b"],[859465853,83,"sha256:7998f41ab70cfd2668dd9ee4fccc65e6378e60b4d48193aa327f4baaa05e9742"]]],
+          476277756: ["v1.0.4", False, [[859090867,85094,"sha256:e82a54896baca2ae7549a1ec75da54d76a528ae3600a7f69226217ff92be6e46"],[859090866,83,"sha256:b98e92cb69cd07482536d5359657ec2fb07e3678abbbfddf90c22329bb86f807"]]],
+          476239479: ["v1.0.3", False, [[858941651,80965,"sha256:f11579773608b73e9b1adcd7ed0d535d7a52cb3166ad6e8a4a90144af83d4945"],[858941644,83,"sha256:00bda567c240916088872c598972d0b64d184a90db58129d7165786ecf0c9765"]]],
+          475845342: ["v1.0.2", False, [[857328912,80637,"sha256:5ba40d0b3781b6a6ef4077e5e114ddf71b73d909a67d7430b1a8dce01a312fb4"],[857328913,83,"sha256:89f848c183dffe02e37c4f9c9df51b8ab1d917c3559e65c29cab821680ba8a8c"]]],
+          475730082: ["v1.0.1", False, [[856962893,72204,"sha256:294540baea5faaa8d1ae0d33f21cd5fac02c760a25209304889abcda518fb574"],[856962885,83,"sha256:ad25a0e1004d3807a0a884193c518bc11cb6ad89d8f8c99c7bc6c46ce0add420"]]],
+          475398749: ["v1.0.0", False, [[855969319,72524,"sha256:f9c4a34c841a44edffbd7e6fa3fa5b378d2c71ed7343eb8b86767d7d2d157d7e"],[855969326,83,"sha256:207d902a2987da3c0b58c3db81230f81cf2162656b15dcc30456b6a6a9b9fdcc"]]],
+          }
+          import json, os, re, subprocess, time
+          repo=os.environ["GH_REPO"]
+          assert repo==EXPECTED_REPO
+          def api(endpoint,*args):
+              return json.loads(subprocess.check_output(["gh","api",*args,endpoint]))
+          def catalog():
+              return [r for p in api(f"repos/{repo}/releases?per_page=100","--paginate","--slurp") for r in p if not r["draft"]]
+          def latest():
+              current=api(f"repos/{repo}/releases/latest","-H","Cache-Control: no-cache")
+              assert current["tag_name"]==LATEST_TAG and current["id"]==LATEST_ID and not current["draft"] and not current["prerelease"]
+          def archived():
+              recovery=api(f"repos/{repo}/releases/{BACKUP_ID}")
+              assert recovery["draft"] and recovery["tag_name"]=="release-archive-2026-12-21"
+              assert sorted((a["id"],a["size"],a["digest"]) for a in recovery["assets"])==sorted(tuple(x) for x in BACKUP_ASSETS)
+          def digest_rows(row):
+              return sorted((a["id"],a["size"],a["digest"]) for a in row["assets"])
+          def match(row,expected):
+              tag, prerelease, assets=expected
+              assert row["tag_name"]==tag and row["prerelease"]==prerelease and not row["draft"] and not row["immutable"]
+              assert digest_rows(row)==sorted(tuple(x) for x in assets), f"Release assets changed: {tag}"
+          def ref(tag):
+              return api(f"repos/{repo}/git/ref/tags/{tag}")["object"]["sha"]
+          latest()
+          archived()
+          before={r["id"]:r for r in catalog()}
+          assert set(before)==set(SNAPSHOT), "Public catalog changed; refuse to apply plan"
+          assert {before[i]["tag_name"] for i in before if i not in TO_REMOVE}==set(KEEP)
+          for i,r in before.items():
+              match(r,SNAPSHOT[i])
+              assert re.fullmatch(r"[A-Za-z0-9._-]+",r["tag_name"])
+          assert ref(LATEST_TAG)==LATEST_SHA
+          tags_before={SNAPSHOT[i][0]:ref(SNAPSHOT[i][0]) for i in TO_REMOVE}
+          print(json.dumps({"repository":repo,"mode":"apply" if APPLY else "dry-run","keep":KEEP,"deletions":len(TO_REMOVE),"pre_releases":sum(SNAPSHOT[i][1] for i in TO_REMOVE),"backup":BACKUP_ID}))
+          if APPLY:
+              removed=[]
+              for i in TO_REMOVE:
+                  row=api(f"repos/{repo}/releases/{i}","-H","Cache-Control: no-cache")
+                  match(row,SNAPSHOT[i])
+                  assert row["tag_name"] not in KEEP and row["id"]==i and ref(row["tag_name"])==tags_before[row["tag_name"]]
+                  subprocess.run(["gh","api","-X","DELETE",f"repos/{repo}/releases/{i}"],check=True)
+                  removed.append(i)
+              for t in range(10):
+                  after={r["id"]:r for r in catalog()}
+                  if set(after)==set(before)-set(removed): break
+                  time.sleep(3)
+              assert set(after)==set(before)-set(removed),"Unexpected surviving catalog"
+              for i,r in after.items(): match(r,SNAPSHOT[i])
+              for tag,val in tags_before.items(): assert ref(tag)==val, f"Git tag changed: {tag}"
+              archived()
+              latest()
+              assert ref(LATEST_TAG)==LATEST_SHA
+              print(json.dumps({"verified_deleted":len(removed),"verified_tag_refs":len(tags_before),"verified_remaining":len(after)}))
+          PY
