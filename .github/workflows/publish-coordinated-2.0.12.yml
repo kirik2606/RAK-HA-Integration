@@ -1,0 +1,40 @@
+name: Publish exact coordinated RAK 2.0.12 draft
+on:
+  push:
+    branches: ['audit/go-stable-2.0.12-20261221']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rak-publish-verified-draft-2.0.12
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/audit/go-stable-2.0.12-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify exact CI and unchanged public release state (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/rak_publish_verified_draft.py verify .github/rak_publish_inputs.json
+  publish-only-pinned-draft:
+    needs: preflight
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/audit/go-stable-2.0.12-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Release only the reverified pinned draft; confirm anonymous public bytes and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAK_COORDINATED_RELEASE_GO: 'EXACT-STABLE-v2.0.12-490919740'
+        run: python3 .github/rak_publish_verified_draft.py publish .github/rak_publish_inputs.json

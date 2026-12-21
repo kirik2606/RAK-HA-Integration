@@ -1,0 +1,149 @@
+{
+  "repo": "kirik2606/RAK-HA-Integration",
+  "prior_latest": "v2.0.11",
+  "tag": "v2.0.12",
+  "version": "2.0.12",
+  "title": "RAK HA Integration 2.0.12",
+  "branch": "fix/tecel-manual-start-gateway-20261221",
+  "head_sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+  "expected_parents": [
+    "64649504dd9752e916ddca28f3f403209c1c2acc"
+  ],
+  "run_id": 50760061241,
+  "workflow_file": "validate-stable-2.0.12.yml",
+  "required_jobs": [
+    "marketplace-validation",
+    "validated-package",
+    "Exact Car 2.0.8 with Gateway 2.0.12",
+    "Exact Car 2.0.9 with Gateway 2.0.12",
+    "Build unchanged Android 5.4.14 probe",
+    "Android 5.4.14 vs Gateway 2.0.12 (API 35)"
+  ],
+  "parallel_gates": [
+    [
+      50760061076,
+      [
+        "foundation"
+      ]
+    ],
+    [
+      50760061079,
+      [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    ],
+    [
+      50760061037,
+      [
+        "hassfest"
+      ]
+    ]
+  ],
+  "artifact_id": 17419754157,
+  "artifact_name": "rak-gateway-212-candidate-fa4e0c8305a3b344c302753fe6942665beae9eac",
+  "outer_zip_sha256": "54ec18870aae10aa4b89313c59329eca640070744c75facff42b373fcd62ad53",
+  "asset": "rak_ha-2.0.12.zip",
+  "asset_size": 113379,
+  "asset_sha256": "b3a6b3257245b08550cdf0dd5e9c4e137d97849808c6eba80e7287a8d89457c6",
+  "manifest_in_asset": "custom_components/rak_ha/manifest.json",
+  "notes_at_candidate": "docs/RELEASE_2.0.12.md",
+  "workflow_id": 462226114,
+  "domain": "rak_ha",
+  "draft_branch": "audit/draft-2.0.12-authcheck-20261221",
+  "draft_id": 490919740,
+  "prior_sha": "64649504dd9752e916ddca28f3f403209c1c2acc",
+  "gates": [
+    {
+      "id": 50760061241,
+      "workflow_id": 462226114,
+      "sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+      "branch": "fix/tecel-manual-start-gateway-20261221",
+      "jobs": [
+        "marketplace-validation",
+        "validated-package",
+        "Exact Car 2.0.8 with Gateway 2.0.12",
+        "Exact Car 2.0.9 with Gateway 2.0.12",
+        "Build unchanged Android 5.4.14 probe",
+        "Android 5.4.14 vs Gateway 2.0.12 (API 35)"
+      ]
+    },
+    {
+      "id": 50760061076,
+      "workflow_id": 446771087,
+      "sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+      "branch": "fix/tecel-manual-start-gateway-20261221",
+      "jobs": [
+        "foundation"
+      ]
+    },
+    {
+      "id": 50760061079,
+      "workflow_id": 446913189,
+      "sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+      "branch": "fix/tecel-manual-start-gateway-20261221",
+      "jobs": [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    },
+    {
+      "id": 50760061037,
+      "workflow_id": 447056752,
+      "sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+      "branch": "fix/tecel-manual-start-gateway-20261221",
+      "jobs": [
+        "hassfest"
+      ]
+    },
+    {
+      "id": 50763255259,
+      "workflow_id": 462243844,
+      "sha": "04bd33cd43d279af2a96808c3eac26a5425d3dd4",
+      "branch": "audit/draft-2.0.12-authcheck-20261221",
+      "jobs": [
+        "preflight",
+        "stage-private-draft"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": 914876856,
+      "name": "rak_ha-2.0.12.zip",
+      "size": 113379,
+      "sha256": "b3a6b3257245b08550cdf0dd5e9c4e137d97849808c6eba80e7287a8d89457c6"
+    },
+    {
+      "id": 914876894,
+      "name": "rak_ha-2.0.12.zip.sha256",
+      "size": 84,
+      "sha256": "37f8d1fb0d71fe601baf42da357ba907fcf4a93990d23a8e852731d3be7fc6c1"
+    }
+  ],
+  "launcher_branch": "audit/go-stable-2.0.12-20261221",
+  "release_gate": "EXACT-STABLE-v2.0.12-490919740",
+  "requires_public": {
+    "repo": "kirik2606/RAK-Car-Integration",
+    "tag": "v2.0.9",
+    "draft_id": 490900312,
+    "head_sha": "b2564b6db9db27ebd58b0ca6320597f817478064",
+    "assets": [
+      {
+        "id": 914803593,
+        "name": "rak_car.zip",
+        "size": 128212,
+        "sha256": "232259579169900421a67a899cd2e25eb83e6dbb8739363b97df253c03ee7dd6"
+      },
+      {
+        "id": 914803655,
+        "name": "rak_car.zip.sha256",
+        "size": 78,
+        "sha256": "66aa585df3511a8a75fa7705f064583c31e86d8379992c67f1ec5e1a1ac82dda"
+      }
+    ]
+  },
+  "release_notes": "# RAK HA Integration 2.0.12\n\nПри управлении из совместимого Android через Home Assistant ручной запуск можно отправить при неполных либо давно не менявшихся показаниях. Если источник уже зарегистрировал работающий двигатель или явный запрет, отсутствуют права на эту машину либо нет авторизованного соединения, команда не отправится.\n\nНовый маршрут работает с RAK Car Integration 2.0.9 и клиентом, поддерживающим `native_manual_tecel_start_v1`. При нажатии приложение не просит заново опрашивать автомобиль. Подтверждение относится к одному запуску на выбранной машине; изменение разрешений или привязки отменяет его. Принятая команда не означает, что двигатель уже заведён.\n\nБолее ранние приложения и интеграции продолжают использовать прежний протокол, без автоматического переключения на новую команду. Автоматизации, виджеты, остановка, продление и контракты других источников не изменены. Проверки проводятся с изолированной интеграцией и имитацией транспорта, без реального автомобиля.\n"
+}
