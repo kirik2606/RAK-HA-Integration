@@ -1,11 +1,13 @@
 """Fixed source button mapping and explicit manual requests; no automatic sending."""
 from . import active_binding, EXECUTION_RUNTIME
-from .const import CONF_SOURCE_ID, CONF_SOURCE_ENTRY, NATIVE_CACHED_AUTOSTART, PRIMARY_SOURCE_DOMAIN, source_domain
+from .const import (CONF_SOURCE_ID, CONF_SOURCE_ENTRY, NATIVE_CACHED_AUTOSTART,
+                    NATIVE_RETAINED_START, PRIMARY_SOURCE_DOMAIN, source_domain)
 from .commands import CommandExecutor, CommandDenied
 from .execution import EXTRA_ACTIONS, vehicle_scope
 from .sessions import SessionError
 from .telemetry import (Field, TelemetryUnavailable, exact_phase_source, native_cached_phase_current,
-                        phase_car_client, phase_command, phase_provider, phase_registered, resolve_entity)
+                        phase_car_client, phase_command, phase_provider, phase_registered, resolve_entity,
+                       retained_start_proof)
 
 COMMAND_FIELDS = {
     "guard_on": Field("button", "guard_on"),
@@ -138,11 +140,13 @@ class CommandInspection:
         self.executor = None
         self.session = None
 
-    def _target(self, session, action, *, extension_readiness=True, native_cached=False):
+    def _target(self, session, action, *, extension_readiness=True, native_cached=False, native_retained=False, proof_generation=None):
         if action not in COMMAND_FIELDS:
             raise ValueError("Unsupported command")
         entry_id = session.authorized_entry("command." + action)
-        if native_cached and (action not in {"start", "stop"} or not session.permits("vehicle.read")
+        if native_retained and (native_cached or action != "start"):
+            raise CommandDenied("Retained start basis unavailable")
+        if (native_cached or native_retained) and (action not in {"start", "stop"} or not session.permits("vehicle.read")
                               or session.authorized_entry("vehicle.read") != entry_id):
             raise CommandDenied("Native cached-action read scope unavailable")
         if action in EXTRA_ACTIONS and (not session.permits("vehicle.read") or session.authorized_entry("vehicle.read") != entry_id):
@@ -163,7 +167,16 @@ class CommandInspection:
             if manual is None or state.state == "unavailable":
                 raise CommandDenied("Guarded extension unavailable")
         else:
-            manual = explicit_command_target(self.hass, entry.data, action)
+            if native_retained:
+                target = exact_phase_source(self.hass, entry.data)
+                proof = retained_start_proof(self.hass, entry.data)
+                if (proof is None or target is None
+                        or proof_generation is not None and proof.get("proof_generation") != proof_generation
+                        or not callable(getattr(target[0], "send_retained_manual_start", None))):
+                    raise CommandDenied("Retained start not authorized")
+                manual = (*target, proof["proof_generation"])
+            else:
+                manual = explicit_command_target(self.hass, entry.data, action)
             if action in ("start", "stop"):
                 native = phase_car_client(self.hass, entry.data)
                 provider = phase_provider(native)
@@ -287,6 +300,20 @@ class CommandInspection:
                 continue
         return actions
 
+    def native_retained_start_offer(self, session):
+        try:
+            self._ledger()
+            scope, _, _ = self._target(session, "start", native_retained=True)
+            if scope in self.hass.data.get("rak_ha.manual_command_busy", ()):
+                return None
+            entry = self.hass.config_entries.async_get_entry(session.authorized_entry("command.start"))
+            proof = retained_start_proof(self.hass, entry.data)
+            if proof is not None:
+                return {"basis": NATIVE_RETAINED_START, "action": "start", **proof}
+        except (CommandDenied, SessionError, TelemetryUnavailable, ValueError):
+            return None
+        return None
+
     def manual_session_actions(self, session):
         actions = []
         for action in COMMAND_FIELDS:
@@ -302,8 +329,11 @@ class CommandInspection:
                 continue
         return actions
 
-    def prepare(self, session, action, *, native_cached=False):
-        scope, entity, manual = self._target(session, action, native_cached=native_cached)
+    def prepare(self, session, action, *, native_cached=False, native_retained=False, proof_generation=None):
+        if native_retained and (not isinstance(proof_generation, str) or not proof_generation):
+            raise CommandDenied("Retained start proof required")
+        scope, entity, manual = self._target(session, action, native_cached=native_cached,
+                                             native_retained=native_retained, proof_generation=proof_generation)
         ledger = self._ledger()
         # A new explicit preparation invalidates older outstanding offers.
         self.reset()
@@ -312,7 +342,8 @@ class CommandInspection:
         def authorize(owner, expected_scope, operation, *, extension_readiness=True):
             try:
                 current_scope, current_entity, current_manual = self._target(
-                    session, operation, extension_readiness=extension_readiness, native_cached=native_cached)
+                    session, operation, extension_readiness=extension_readiness,
+                    native_cached=native_cached, native_retained=native_retained, proof_generation=proof_generation)
                 return (owner == session.connection_id and current_scope == expected_scope
                         and current_entity == entity and current_manual == manual
                         and self.hass.data.get(EXECUTION_RUNTIME) is ledger and ledger.ready)
@@ -322,7 +353,8 @@ class CommandInspection:
         async def send(expected_scope, operation):
             if not authorize(session.connection_id, expected_scope, operation):
                 raise CommandDenied
-            current_scope, entity_id, current_manual = self._target(session, operation, native_cached=native_cached)
+            current_scope, entity_id, current_manual = self._target(
+                session, operation, native_cached=native_cached, native_retained=native_retained, proof_generation=proof_generation)
             if current_scope != expected_scope or entity_id != entity or current_manual != manual:
                 raise CommandDenied
             if operation == "autolaunch_extend":
@@ -339,6 +371,8 @@ class CommandInspection:
                 return await extension(device, locked_authorize) is True
             if current_manual is not None:
                 client, device, command = current_manual
+                if native_retained:
+                    return await client.send_retained_manual_start(device, command) is True
                 return await client.send_manual_command(device, command) is True
             # Fixed HA service, exact registry-verified entity, one call.
             # The phone cannot provide a service name or entity_id.
@@ -353,6 +387,9 @@ class CommandInspection:
         result = {"offer_id": offer, "action": action, "expires_in": 30}
         if native_cached:
             result["authorization_basis"] = NATIVE_CACHED_AUTOSTART
+        if native_retained:
+            result["authorization_basis"] = NATIVE_RETAINED_START
+            result["proof_generation"] = proof_generation
         return result
 
     async def execute(self, session, offer_id):

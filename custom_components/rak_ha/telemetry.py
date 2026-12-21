@@ -396,6 +396,27 @@ def _zont_explicit_block(readiness, reason, now):
             and reason.state in {"provider_disabled", "engine_start_not_configured"})
 
 
+def retained_start_proof(hass, binding):
+    """Additive exact-offer evidence; never a canonical or fresh state field."""
+    target = exact_phase_source(hass, binding)
+    if (target is None or phase_provider(target[0]) != "prizrak"
+            or getattr(target[0], "command_session_independent", False) is not True
+            or getattr(target[0], "tecel_autostart_phase_supported", False) is not True
+            or not phase_registered(hass, binding)):
+        return None
+    read_proof = getattr(target[0], "retained_manual_start_proof", None)
+    generation = read_proof(target[1]) if callable(read_proof) else None
+    if not isinstance(generation, str) or not generation:
+        return None
+    phase = _autostart_state(hass, binding, "remote_start_phase")
+    mode = _autostart_state(hass, binding, "remote_start_session")
+    now = datetime.now(timezone.utc)
+    _, last_off = _phase_pair(phase, mode, now)
+    seen = source_observed_at(phase, at=now)
+    return ({"phase": "off", "session": False, "observed_at": seen.isoformat(), "proof_generation": generation}
+            if last_off and seen else None)
+
+
 def native_cached_phase_current(hass, binding, action):
     """Match the current projected phase; neither half alone authorizes an offer."""
     if action not in {"start", "stop"} or not phase_registered(hass, binding):

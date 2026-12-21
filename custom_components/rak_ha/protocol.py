@@ -12,7 +12,7 @@ from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
 from .commands import CommandDenied
-from .const import NATIVE_CACHED_AUTOSTART
+from .const import NATIVE_CACHED_AUTOSTART, NATIVE_RETAINED_START
 from .scenario_ownership import OwnershipError
 from .scenario_catalog import SCHEMA_VERSION
 from .sensor_catalog import VERSION as SENSOR_CATALOG_VERSION
@@ -95,11 +95,17 @@ def decode_request(raw):
         has_basis = "authorization_basis" in value
         exact_basis = (op == "command.prepare"
                        and value.get("authorization_basis") == NATIVE_CACHED_AUTOSTART)
+        retained_basis = (op == "command.prepare" and value.get("action") == "start"
+                          and value.get("authorization_basis") == NATIVE_RETAINED_START
+                          and isinstance(value.get("proof_generation"), str)
+                          and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                                           value["proof_generation"]) is not None)
         if (not isinstance(op, str) or op not in _OPERATIONS
                 or type(rid) is not int or not 1 <= rid <= 2147483647
-                or (has_basis and not exact_basis)
+                or (has_basis and not (exact_basis or retained_basis))
                 or set(value) != {"id", "op"} | _OPERATIONS[op]
-                    | ({"authorization_basis"} if exact_basis else set())
+                    | ({"authorization_basis", "proof_generation"} if retained_basis
+                       else {"authorization_basis"} if exact_basis else set())
                 or any(not valid_argument(k, value[k]) for k in _OPERATIONS[op])):
             raise ValueError
         return value
@@ -221,6 +227,11 @@ class Protocol:
                     result["tecel_session_closed"] = self.command_inspection.session_closed(self.session)
                     result["tecel_session_independent"] = self.command_inspection.tecel_session_independent(self.session)
                     result["native_cached_autostart_actions"] = self.command_inspection.native_cached_autostart_actions(self.session)
+                    retained_offer = getattr(self.command_inspection, "native_retained_start_offer", None)
+                    if callable(retained_offer):
+                        retained = retained_offer(self.session)
+                        if retained is not None:
+                            result["native_retained_start"] = retained
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
@@ -286,6 +297,9 @@ class Protocol:
                     raise TelemetryUnavailable
                 if request.get("authorization_basis") == NATIVE_CACHED_AUTOSTART:
                     result = self.command_inspection.prepare(self.session, request["action"], native_cached=True)
+                elif request.get("authorization_basis") == NATIVE_RETAINED_START:
+                    result = self.command_inspection.prepare(self.session, request["action"], native_retained=True,
+                                                             proof_generation=request["proof_generation"])
                 else:
                     result = self.command_inspection.prepare(self.session, request["action"])
             elif op == "command.execute":
