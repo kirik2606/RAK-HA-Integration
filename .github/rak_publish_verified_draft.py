@@ -52,21 +52,31 @@ class GitHub:
     def get(self, repo, path, *, auth=True):
         return json.loads(self.call(repo,path,auth=auth)[1])
 
+    def verify_public_latest(self, repo, tag):
+        require(repo in self.repos,'Unexpected public GitHub repository')
+        base='https://github.com/'+repo
+        result=subprocess.run(['curl','--silent','--show-error','--location','--max-time','35',
+                               '--proto','=https','--proto-redir','=https','--output','/dev/null',
+                               '--write-out','%{http_code} %{url_effective}',base+'/releases/latest'],
+                              capture_output=True,check=False)
+        require(result.returncode==0 and result.stdout.decode()==f'200 {base}/releases/tag/{tag}',
+                'Official public GitHub Latest does not resolve to the pinned release')
 
-def read_tag(api, repo, tag, *, absent_ok=False):
-    code,data=api.call(repo,f'/git/ref/tags/{tag}',auth=False,statuses=(200,404) if absent_ok else (200,))
-    if code==404:
-        return None
-    ref=json.loads(data)
-    require(ref['ref']==f'refs/tags/{tag}','Wrong tag reference')
-    obj=ref['object']
-    # Github normally creates a lightweight tag here; still verify annotated tags exactly.
-    for _ in range(4):
-        if obj['type']=='commit':
-            return obj['sha']
-        require(obj['type']=='tag','Tag points to unexpected object kind')
-        obj=api.get(repo,f'/git/tags/{obj["sha"]}',auth=False)['object']
-    raise ValueError('Tag did not resolve to a commit')
+    def public_git_tag(self, repo, tag, *, absent_ok=False):
+        require(repo in self.repos,'Unexpected public GitHub repository')
+        prefix='refs/tags/'+tag
+        env={**os.environ,'GIT_TERMINAL_PROMPT':'0'}
+        result=subprocess.run(['git','-c','credential.helper=','ls-remote','--exit-code','--tags',
+                               f'https://github.com/{repo}.git',prefix,prefix+'^{}'],
+                              env=env,capture_output=True,check=False,timeout=35)
+        if result.returncode==2 and absent_ok and not result.stdout:
+            return None
+        require(result.returncode==0,'Pinned public Git tag could not be resolved')
+        lines=[line.split('\t') for line in result.stdout.decode().splitlines()]
+        require(all(len(row)==2 and row[1] in (prefix,prefix+'^{}') for row in lines),'Unexpected Git refs')
+        refs={ref:sha for sha,ref in lines}
+        require(len(lines)==len(refs) and prefix in refs,'Public Git tag is ambiguous')
+        return refs.get(prefix+'^{}',refs[prefix])
 
 
 def release_shape(release, opts):
@@ -110,35 +120,41 @@ def verify_source_runs(api, opts):
 
 
 def verify_dependency(api, dep):
+    # Anonymous GitHub REST can hit shared rate limits from a cross-repo runner.
+    # Independently pin the official public Latest, Git object, and actual asset
+    # bytes; no credential leaves the current repository and no errors are ignored.
     repo,tag = dep['repo'],dep['tag']
-    release=api.get(repo,'/releases/latest',auth=False)
-    require((release['id'],release['tag_name'],release['draft'],release['prerelease'])==
-            (dep['draft_id'],tag,False,False) and release['published_at'] is not None and
-            release['target_commitish']==dep['head_sha'] and read_tag(api,repo,tag)==dep['head_sha'],
+    api.verify_public_latest(repo,tag)
+    require(api.public_git_tag(repo,tag)==dep['head_sha'],
             'Car exact public predecessor is not yet verified; leave Gateway private')
-    actual={a['id']:(a['name'],a.get('digest'),a['size']) for a in release['assets']}
-    expected={a['id']:(a['name'],'sha256:'+a['sha256'],a['size']) for a in dep['assets']}
-    require(actual==expected,'Car public asset metadata changed; leave Gateway private')
+    for asset in dep['assets']:
+        _,blob=api.call(repo,f'/releases/download/{tag}/{asset["name"]}',auth=False,
+                        accept='application/octet-stream',download=True)
+        require(len(blob)==asset['size'] and sha256(blob)==asset['sha256'],
+                'Car public asset bytes differ; leave Gateway private')
 
 
 def public_readback(api, opts):
-    latest=api.get(opts['repo'],'/releases/latest',auth=False)
-    by_tag=api.get(opts['repo'],'/releases/tags/'+opts['tag'],auth=False)
-    for release in (latest,by_tag):
-        release_shape(release,opts)
-        require(release['draft'] is False and release['published_at'] is not None,'Release is not publicly published')
-    require(read_tag(api,opts['repo'],opts['tag'])==opts['head_sha'],'Public tag points to another commit')
+    # Authenticated same-repo read pins the immutable numeric release and full
+    # metadata; public view, ref, and assets are independently anonymous.
+    repo,tag=opts['repo'],opts['tag']
+    published=api.get(repo,f"/releases/{opts['draft_id']}")
+    release_shape(published,opts)
+    require(published['draft'] is False and published['published_at'] is not None,
+            'Release is not published')
+    api.verify_public_latest(repo,tag)
+    require(api.public_git_tag(repo,tag)==opts['head_sha'],'Public tag points to another commit')
     verify_assets(api,opts,public=True)
-    print(f"PUBLIC-VERIFIED repo={opts['repo']} release={opts['draft_id']} tag={opts['tag']} "
+    print(f"PUBLIC-VERIFIED repo={repo} release={opts['draft_id']} tag={tag} "
           f"target={opts['head_sha']} sha256={opts['asset_sha256']} latest=true",flush=True)
 
 
 def verify_public_absence_and_prior_latest(api, opts):
-    require(read_tag(api,opts['repo'],opts['tag'],absent_ok=True) is None,'Target tag unexpectedly exists')
-    api.call(opts['repo'],'/releases/tags/'+opts['tag'],auth=False,statuses=(404,))
-    latest=api.get(opts['repo'],'/releases/latest',auth=False)
-    require((latest['tag_name'],latest['draft'],latest['prerelease'])==(opts['prior_latest'],False,False) and
-            latest['published_at'] is not None and read_tag(api,opts['repo'],opts['prior_latest'])==opts['prior_sha'],
+    repo,tag=opts['repo'],opts['tag']
+    require(api.public_git_tag(repo,tag,absent_ok=True) is None,'Target tag unexpectedly exists')
+    api.call(repo,'/releases/tag/'+tag,auth=False,accept='text/html',download=True,statuses=(404,))
+    api.verify_public_latest(repo,opts['prior_latest'])
+    require(api.public_git_tag(repo,opts['prior_latest'])==opts['prior_sha'],
             'Prior latest stable or its tag has changed')
 
 
@@ -163,7 +179,7 @@ def run(api, opts, mode):
         # draft. Do not grant the preflight write access: check source/stage
         # evidence and public absence here, then reverify private bytes in the
         # only write-scoped job before the single exact PATCH.
-        current=read_tag(api,opts['repo'],opts['tag'],absent_ok=True)
+        current=api.public_git_tag(opts['repo'],opts['tag'],absent_ok=True)
         if current is None:
             verify_public_absence_and_prior_latest(api,opts)
             print(f"PUBLIC-PREFLIGHT-PASSED repo={opts['repo']} tag={opts['tag']}",flush=True)
