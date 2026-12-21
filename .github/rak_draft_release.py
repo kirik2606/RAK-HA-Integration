@@ -91,7 +91,7 @@ def main():
             confirm(metadata['id']==art_id and not metadata['expired'] and metadata['name']==opts['artifact_name'] and
                     metadata['digest']=='sha256:'+opts['outer_zip_sha256'] and art_run['id']==opts['run_id'] and
                     art_run['head_sha']==sha and art_run['head_branch']==current_branch, 'Artifact provenance mismatch')
-            outer=request(api+f'/actions/artifacts/{art_id}/zip', accept='application/octet-stream')
+            outer=request(api+f'/actions/artifacts/{art_id}/zip')
             confirm(digest(outer)==opts['outer_zip_sha256'], 'Runner artifact digest mismatch')
             name=opts['asset']
             checksums=name+'.sha256'
