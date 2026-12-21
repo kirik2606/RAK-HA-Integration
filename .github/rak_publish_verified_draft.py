@@ -185,14 +185,14 @@ def run(api, opts, mode):
     published=json.loads(body)
     release_shape(published,opts)
     require(published['draft'] is False and published['published_at'] is not None,'PATCH did not publish expected draft')
-    for attempt in range(4):
+    for attempt in range(7):
         try:
             public_readback(api,opts)
             return
         except ValueError:
-            if attempt==3:
+            if attempt==6:
                 raise
-            time.sleep(2**attempt)  # Only readback can retry; PATCH never repeats in one job.
+            time.sleep(min(2**attempt,8))  # Only readback can retry; PATCH never repeats in one job.
 
 
 def main():
