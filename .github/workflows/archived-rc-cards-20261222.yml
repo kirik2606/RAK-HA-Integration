@@ -1,0 +1,24 @@
+name: Remove exactly approved archived prerelease cards
+on:
+  push:
+    branches: ['maintenance/archived-rc-cards-20261222']
+    paths: ['.github/workflows/archived-rc-cards-20261222.yml', '.github/verify-and-remove-rc-cards-20261222.py', '.github/release-card-review-20261222.json']
+permissions: {}
+concurrency:
+  group: release-archive-20261221
+  cancel-in-progress: false
+jobs:
+  verify-remove-and-verify:
+    if: github.ref == 'refs/heads/maintenance/archived-rc-cards-20261222' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged recovery bytes, remove only approved prerelease cards and recheck all tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/verify-and-remove-rc-cards-20261222.py
