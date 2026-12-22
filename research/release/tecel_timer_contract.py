@@ -27,7 +27,7 @@ async def run():
     fixture=TecelPhaseGateway()
     fixture.setUp()
     clock=datetime.now(timezone.utc)-timedelta(seconds=361)
-    mono=time.monotonic()-181
+    mono=1000.0  # Synthetic anchor independent of the runner's uptime.
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
