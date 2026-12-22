@@ -1,0 +1,24 @@
+name: Remove explicitly authorized private recovery drafts
+on:
+  push:
+    branches: ['maintenance/three-stable-backup-20261222']
+    paths: ['.github/workflows/recovery-drafts-final-20261222.yml', '.github/recovery-drafts-final.py', '.github/recovery-drafts-final-snapshot.json']
+permissions: {}
+concurrency:
+  group: release-archive-20261221
+  cancel-in-progress: false
+jobs:
+  verify-change-verify:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.event_name == 'push' && github.ref == 'refs/heads/maintenance/three-stable-backup-20261222'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check exact allowlist and unchanged remote identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/recovery-drafts-final.py
