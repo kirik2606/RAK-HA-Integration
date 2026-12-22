@@ -1,0 +1,20 @@
+name: Verify three-stable retention backups
+on:
+  push:
+    branches: ['maintenance/three-stable-backup-20261222']
+    paths: ['.github/workflows/three-stable-backup-20261222.yml', '.github/three-stable-backup.py', '.github/three-stable-snapshot.json']
+permissions: {}
+jobs:
+  verify-backups:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify original release metadata, asset bytes and Git tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/three-stable-backup.py
