@@ -1,0 +1,149 @@
+{
+  "repo": "kirik2606/RAK-HA-Integration",
+  "prior_latest": "v2.0.12",
+  "prior_sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+  "tag": "v2.0.13",
+  "version": "2.0.13",
+  "title": "RAK HA Integration 2.0.13",
+  "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+  "head_sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+  "expected_parents": [
+    "47a168a234b66f5c53ade6bd2bdeeaf923672383"
+  ],
+  "run_id": 50993006454,
+  "workflow_file": "validate-stable-2.0.13.yml",
+  "required_jobs": [
+    "marketplace-validation",
+    "validated-package",
+    "Exact Car 2.0.9 with Gateway 2.0.13",
+    "Exact Car 2.0.10 with Gateway 2.0.13",
+    "Build unchanged Android 5.4.16 probe",
+    "Android 5.4.16 vs Gateway 2.0.13 (API 35)"
+  ],
+  "parallel_gates": [
+    [
+      50993006507,
+      [
+        "foundation"
+      ]
+    ],
+    [
+      50993006490,
+      [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    ],
+    [
+      50993006417,
+      [
+        "hassfest"
+      ]
+    ]
+  ],
+  "artifact_id": 17518523376,
+  "artifact_name": "rak-gateway-213-candidate-eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+  "outer_zip_sha256": "f301a859eeab523eb21522738cacb3359df49b3ecf5c781ecfd548f163e31b28",
+  "asset": "rak_ha-2.0.13.zip",
+  "asset_size": 113920,
+  "asset_sha256": "359282fde2f3b3e5c73226b01c7180411b6d11550c965bf193ae2bf1d20cfe2d",
+  "manifest_in_asset": "custom_components/rak_ha/manifest.json",
+  "notes_at_candidate": "docs/RELEASE_2.0.13.md",
+  "workflow_id": 463475272,
+  "domain": "rak_ha",
+  "draft_branch": "audit/draft-2.0.13-tecel-timer-20261221",
+  "draft_id": 492389409,
+  "gates": [
+    {
+      "id": 50993006454,
+      "workflow_id": 463475272,
+      "sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+      "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+      "jobs": [
+        "marketplace-validation",
+        "validated-package",
+        "Exact Car 2.0.9 with Gateway 2.0.13",
+        "Exact Car 2.0.10 with Gateway 2.0.13",
+        "Build unchanged Android 5.4.16 probe",
+        "Android 5.4.16 vs Gateway 2.0.13 (API 35)"
+      ]
+    },
+    {
+      "id": 50993006507,
+      "workflow_id": 446771087,
+      "sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+      "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+      "jobs": [
+        "foundation"
+      ]
+    },
+    {
+      "id": 50993006490,
+      "workflow_id": 446913189,
+      "sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+      "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+      "jobs": [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    },
+    {
+      "id": 50993006417,
+      "workflow_id": 447056752,
+      "sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+      "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+      "jobs": [
+        "hassfest"
+      ]
+    },
+    {
+      "id": 50996524178,
+      "workflow_id": 463521943,
+      "sha": "4e27f9a8ca16de3c0a6bf11496e414c43058b30f",
+      "branch": "audit/draft-2.0.13-tecel-timer-20261221",
+      "jobs": [
+        "preflight",
+        "stage-private-draft"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": 920122529,
+      "name": "rak_ha-2.0.13.zip",
+      "size": 113920,
+      "sha256": "359282fde2f3b3e5c73226b01c7180411b6d11550c965bf193ae2bf1d20cfe2d"
+    },
+    {
+      "id": 920122606,
+      "name": "rak_ha-2.0.13.zip.sha256",
+      "size": 84,
+      "sha256": "84f95c2c8bd20974b65c9d8a0541acb0736a14bfb124801153b60067046f9577"
+    }
+  ],
+  "launcher_branch": "audit/go-stable-2.0.13-tecel-timer-20261221",
+  "release_gate": "EXACT-STABLE-v2.0.13-492389409",
+  "requires_public": {
+    "repo": "kirik2606/RAK-Car-Integration",
+    "tag": "v2.0.10",
+    "draft_id": 492387598,
+    "head_sha": "bfb95fcab4c15057c2a80ad135caf6342864458e",
+    "assets": [
+      {
+        "id": 920114123,
+        "name": "rak_car.zip",
+        "size": 129648,
+        "sha256": "edaa63474c15a91539a96353b43501ba84d1fb5816c3a93663507c4b2f1039cc"
+      },
+      {
+        "id": 920114182,
+        "name": "rak_car.zip.sha256",
+        "size": 78,
+        "sha256": "e32b6083e269c9825b3f8de828dba029f9d38f4aba04110185896dc86a042d8b"
+      }
+    ]
+  },
+  "release_notes": "# RAK HA Integration 2.0.13\n\n- Для Призрака через Home Assistant расчётное оставшееся время автозапуска больше не исчезает только из-за того, что давно не менялся отдельный статус запуска. Таймер продолжается по последнему подтверждённому отсчёту, до его истечения или нового состояния. Это не новое сообщение от автомобиля.\n- В совместимой связке с RAK Car Integration 2.0.10 действие «Продлить автозапуск» остаётся доступным в подтверждённом сеансе с таймером, если источник разрешает продление. Таймер не разблокирует «Остановить». Команда не повторяется автоматически.\n- Для нового поведения на телефоне нужен Android 5.4.17; более ранние клиенты и источники сохраняют обычную совместимость. Другие сигнализации и автоматизации не менялись.\n\nПроверки проводятся с изолированной интеграцией и имитацией транспорта, без реального автомобиля.\n"
+}
