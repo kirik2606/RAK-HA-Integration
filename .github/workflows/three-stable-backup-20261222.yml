@@ -6,10 +6,11 @@ on:
 permissions: {}
 jobs:
   verify-backups:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.event_name == 'push' && github.ref == 'refs/heads/maintenance/three-stable-backup-20261222'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write # visibility of private draft; verifier makes GET requests only
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
