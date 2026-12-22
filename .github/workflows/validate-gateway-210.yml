@@ -1,0 +1,255 @@
+name: Validate Gateway 2.0.10 candidate
+on:
+  push:
+    branches: ['audit/gateway-2.0.10-ux']
+permissions:
+  contents: read
+concurrency:
+  group: rak-ha-gateway-candidate-2.0.10
+  cancel-in-progress: false
+jobs:
+  build-legacy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: '5.4.10'
+            revision: 7b169287fd38c81a963e9adb569b353f96aeccea
+          - client: '5.4.11'
+            revision: 780959d73dc4ebc02c388bcfd78584b3543fd1a6
+    name: Build unchanged Android ${{ matrix.client }} probe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Build unmodified published client and instrumentation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ matrix.revision }}'
+          bash tests/prepare_android_route_fixture.sh
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          fi
+          bash tests/gradle_ci.sh :app:assembleDebug :app:assembleDebugAndroidTest
+          debug="$RUNNER_TEMP/rak-build/debug"
+          mkdir -p "$debug"
+          cp app/build/outputs/apk/debug/app-debug.apk "$debug/"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$debug/"
+          cp "$RUNNER_TEMP/rak-route/leaf.pem" "$RUNNER_TEMP/rak-route/leaf.key" "$RUNNER_TEMP/rak-route/ca.pem" "$debug/"
+          git rev-parse HEAD > "$debug/source-sha"
+          (cd "$debug"; sha256sum app-debug.apk app-debug-androidTest.apk leaf.pem leaf.key ca.pem source-sha > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rak-debug-fixture-${{ matrix.client }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug/
+          if-no-files-found: error
+          retention-days: 1
+  android-api-v2:
+    needs: [build-legacy, gateway-package]
+    name: Android ${{ matrix.client }} vs Gateway 2.0.10 (API ${{ matrix.api }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: '5.4.10'
+            revision: 7b169287fd38c81a963e9adb569b353f96aeccea
+            contract: '2.0.8'
+            api: 29
+            target: default
+          - client: '5.4.11'
+            revision: 780959d73dc4ebc02c388bcfd78584b3543fd1a6
+            contract: '2.0.9'
+            api: 35
+            target: google_apis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      # This selects assertions in each unmodified old Android harness;
+      # the deployed server package is always verified Gateway 2.0.10.
+      RAK_SERVER_VERSION: ${{ matrix.contract }}
+      RAK_EXTRA_ACTION_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-HA-Integration
+          ref: ${{ github.sha }}
+          path: isolated-integration
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-Car-Integration
+          ref: 9cf1de55d5340f4edeff4912756a5085790248c4
+          path: isolated-car
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rak-debug-fixture-${{ matrix.client }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/rak-build/debug
+      - name: Verify and stage same-run debug APKs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rak-build/debug"
+          sha256sum --check SHA256SUMS
+          test "$(cat source-sha)" = "${{ matrix.revision }}"
+          mkdir -p "$GITHUB_WORKSPACE/app/build/outputs/apk/debug" "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug" "$RUNNER_TEMP/rak-route"
+          cp app-debug.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/"
+          cp app-debug-androidTest.apk "$GITHUB_WORKSPACE/app/build/outputs/apk/androidTest/debug/"
+          cp leaf.pem leaf.key ca.pem "$RUNNER_TEMP/rak-route/"
+          chmod 600 "$RUNNER_TEMP/rak-route/leaf.key"
+      - name: Verify exact gateway and Car revisions and manifests
+        env:
+          RAK_CAR_VERSION: 2.0.6
+        run: |
+          set -euo pipefail
+          test "$(git -C isolated-integration rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C isolated-car rev-parse HEAD)" = "9cf1de55d5340f4edeff4912756a5085790248c4"
+          python -c 'import json,os; assert json.load(open("isolated-integration/custom_components/rak_ha/manifest.json"))["version"] == "2.0.10"; assert json.load(open("isolated-car/custom_components/rak_car/manifest.json"))["version"] == os.environ["RAK_CAR_VERSION"]'
+          echo "RAK_CAR_ROOT=$GITHUB_WORKSPACE/isolated-car" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rak-gateway-210-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/rak-gateway-210
+      - name: Verify the exact same-run Gateway package
+        run: |
+          cd "$RUNNER_TEMP/rak-gateway-210"
+          test "$(cat source-sha)" = "$GITHUB_SHA"
+          sha256sum --check rak_ha-2.0.10.zip.sha256
+      - name: Install host test dependencies
+        run: python -m pip install -r isolated-integration/research/lab/requirements.txt cryptography==46.0.3
+      - name: Enable KVM for disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Stage isolated HA 2026.12.0 and synthetic source
+        run: |
+          set -eu
+          config_dir="$(mktemp -d)"
+          printf 'frontend:\nhttp:\n  server_host: 127.0.0.1\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 127.0.0.2\nrecorder:\n  commit_interval: 1\nautomation: !include automations.yaml\n' > "$config_dir/configuration.yaml"
+          printf '[]\n' > "$config_dir/automations.yaml"
+          mkdir -p "$config_dir/custom_components"
+          python -m zipfile -e "$RUNNER_TEMP/rak-gateway-210/rak_ha-2.0.10.zip" "$config_dir"
+          cp -R isolated-integration/research/foundation/fixture "$config_dir/custom_components/prizrak"
+          cp -R isolated-integration/research/foundation/rak_car_fixture "$config_dir/custom_components/rak_car"
+          python tests/patch_autostart_gateway_fixture.py "$config_dir/custom_components/rak_car/__init__.py"
+          python tests/stage_native_phase_fixture.py "$config_dir/custom_components/rak_car"
+          # Overlay only the disposable synthetic source, never the pinned RAK HA Integration.
+          cp tests/android_synthetic_button.py "$config_dir/custom_components/prizrak/button.py"
+          cp tests/synthetic_press_log.py "$config_dir/custom_components/prizrak/synthetic_press_log.py"
+          touch "$config_dir/rak-synthetic-presses.log"
+          echo "RAK_SYNTHETIC_PRESS_LOG=$config_dir/rak-synthetic-presses.log" >> "$GITHUB_ENV"
+          echo "RAK_HA_CONFIG_DIR=$config_dir" >> "$GITHUB_ENV"
+          docker pull ghcr.io/home-assistant/home-assistant:2026.12.0
+      - name: Prepare pinned SDK tools and system image (retry downloads)
+        run: bash tests/prepare_android_emulator.sh "${{ matrix.api }}" "${{ matrix.target }}"
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          cores: 2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 8G
+          profile: pixel_2
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu software -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: |
+            bash tests/check_emulator_ready.sh "${{ matrix.api }}"
+            bash tests/run_android_api_ci.sh
+      - name: Remove isolated container
+        if: always()
+        run: docker rm -f -v rak-ha-foundation-lab || true
+
+  car-source-contract:
+    name: Exact Car Integration ${{ matrix.version }} → Gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.0.5'
+            sha: 0dd3c27c3d7d8b17e452d773012a6a6d574a44e2
+            old: '1'
+          - version: '2.0.6'
+            sha: 9cf1de55d5340f4edeff4912756a5085790248c4
+            old: '0'
+          - version: '2.0.7'
+            sha: 410d41a2618b6f725a0e8c7732fc108dc8cadfb1
+            old: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kirik2606/RAK-Car-Integration
+          ref: ${{ matrix.sha }}
+          path: isolated-car
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14.2'
+      - run: python -m pip install homeassistant==2026.12.0 websockets==16.0
+      - name: Check provider-shaped data through Car entity and exact Gateway
+        env:
+          CAR_SHA: ${{ matrix.sha }}
+          CAR_VERSION: ${{ matrix.version }}
+          RAK_CAR_OLD_SOURCE: ${{ matrix.old }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C isolated-car rev-parse HEAD)" = "$CAR_SHA"
+          python -c 'import json, os; assert json.load(open("isolated-car/custom_components/rak_car/manifest.json"))["version"] == os.environ["CAR_VERSION"]'
+          PYTHONPATH="$GITHUB_WORKSPACE/isolated-car:$GITHUB_WORKSPACE" python -m unittest research.foundation.test_bound_car_projection -v
+  gateway-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - name: Package exact verified Gateway, never publish from this branch
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python research/release/check_wire.py
+          out="$RUNNER_TEMP/rak-gateway-210"
+          mkdir -p "$out"
+          python research/release/check_package.py --version 2.0.10 --output "$out/rak_ha-2.0.10.zip"
+          git rev-parse HEAD > "$out/source-sha"
+          cd "$out"
+          sha256sum rak_ha-2.0.10.zip > rak_ha-2.0.10.zip.sha256
+          sha256sum --check rak_ha-2.0.10.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rak-gateway-210-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/rak-gateway-210/
+          if-no-files-found: error
+          retention-days: 5

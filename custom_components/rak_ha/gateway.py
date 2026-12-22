@@ -17,6 +17,7 @@ from . import PAIRING_RUNTIME, SECURITY_RUNTIME, active_binding, binding_generat
 from .const import DOMAIN
 from .protocol import Protocol, ProtocolError, decode_request, MAX_REQUEST_BYTES, MAX_REQUESTS
 from .telemetry import Telemetry
+from .refresh import VehicleRefresh
 from .history import History
 from .journal import Journal
 from .source_commands import CommandInspection
@@ -57,6 +58,7 @@ class RestGateway(HomeAssistantView):
     def __init__(self, hass, *, port_key=None):
         self.hass = hass
         self.connection_log = ConnectionLog()
+        self.vehicle_refresh = VehicleRefresh(hass)
         self.listener = LocalHttps(hass, self.local_post, **({'port_key': port_key} if port_key else {}))
         self.sessions = {}
         self.starts = deque()
@@ -135,7 +137,7 @@ class RestGateway(HomeAssistantView):
                             Telemetry(self.hass), History(self.hass), Journal(self.hass),
                             self.scenario_adapter, CommandInspection(self.hass),
                             lambda entry: binding_generation(self.hass, entry),
-                            self.autonomous_available)
+                            self.autonomous_available, vehicle_refresh=self.vehicle_refresh)
         self.sessions[token] = ApiSession(protocol, peer, route, store, store.identity(),
                                           monotonic() + PENDING_TTL)
         return 201, {"api_version": 2, "session": token, "expires_in": PENDING_TTL}

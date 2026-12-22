@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from math import isfinite
 from uuid import uuid4
 
-from .execution import ACTIONS, ExecutionError, vehicle_scope
+from .execution import MANUAL_ACTIONS, ExecutionError, vehicle_scope
 
 OFFER_TTL = 30
 MAX_OFFERS = 32
@@ -43,7 +43,7 @@ class CommandExecutor:
         now = self.clock()
         self.offers = {key: value for key, value in self.offers.items()
                        if value.deadline > now}
-        if (action not in ACTIONS or len(self.offers) >= MAX_OFFERS
+        if (action not in MANUAL_ACTIONS or len(self.offers) >= MAX_OFFERS
                 or scope in self.busy or not self._allowed(owner, scope, action)):
             raise CommandDenied
         key = str(uuid4())
@@ -106,11 +106,8 @@ def automatic_motion_reason(snapshot):
     return None
 
 
-def automatic_source_reason(snapshot, action):
-    reason = automatic_motion_reason(snapshot)
-    if reason is not None:
-        return reason
-    fields = snapshot["fields"]
+def automatic_source_reason(snapshot, action, *, session_independent=False):
+    fields = snapshot.get("fields", {}) if isinstance(snapshot, dict) else {}
 
     def reported(key):
         row = fields.get(key)
@@ -118,7 +115,19 @@ def automatic_source_reason(snapshot, action):
             return row.get("value")
         return None
 
-    if reported("connection") is not True:
+    if action in ("guard_on", "guard_off"):
+        guard = reported("guard")
+        if type(guard) is not bool:
+            return "guard_state_unknown"
+        if action == "guard_off" and (guard is False or reported("central_lock") is True):
+            return "already_open"
+        if action == "guard_on" and guard is True:
+            return "already_guarded"
+        return None
+    reason = automatic_motion_reason(snapshot)
+    if reason is not None:
+        return reason
+    if not session_independent and reported("connection") is not True:
         return "connection_unavailable"
     rpm, ignition = reported("rpm"), reported("ignition")
     if type(rpm) not in (int, float) or not isfinite(rpm) or rpm < 0 or type(ignition) is not bool:

@@ -12,8 +12,10 @@ from .telemetry import TelemetryUnavailable, LOCATION
 from .events import Subscription
 from .execution import ExecutionError
 from .commands import CommandDenied
+from .const import NATIVE_CACHED_AUTOSTART, NATIVE_MANUAL_TECEL_START, NATIVE_RETAINED_START
 from .scenario_ownership import OwnershipError
 from .scenario_catalog import SCHEMA_VERSION
+from .sensor_catalog import VERSION as SENSOR_CATALOG_VERSION
 
 MAX_REQUEST_BYTES = 8192
 MAX_REQUESTS = 64
@@ -27,6 +29,8 @@ _OPERATIONS = {
     "auth.prove": {"signature"},
     "capabilities": set(),
     "vehicle.state": set(),
+    "vehicle.state_extended": set(),
+    "vehicle.refresh": set(),
     "vehicle.location": set(),
     "vehicle.history": {"field", "start", "end"},
     "vehicle.subscribe": {"scope"},
@@ -88,9 +92,20 @@ def decode_request(raw):
             raise ValueError
         op = value.get("op")
         rid = value.get("id")
+        has_basis = "authorization_basis" in value
+        exact_basis = (op == "command.prepare"
+                       and value.get("authorization_basis") == NATIVE_CACHED_AUTOSTART)
+        generation_basis = (op == "command.prepare" and value.get("action") == "start"
+                          and value.get("authorization_basis") in (NATIVE_RETAINED_START, NATIVE_MANUAL_TECEL_START)
+                          and isinstance(value.get("proof_generation"), str)
+                          and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                                           value["proof_generation"]) is not None)
         if (not isinstance(op, str) or op not in _OPERATIONS
                 or type(rid) is not int or not 1 <= rid <= 2147483647
+                or (has_basis and not (exact_basis or generation_basis))
                 or set(value) != {"id", "op"} | _OPERATIONS[op]
+                    | ({"authorization_basis", "proof_generation"} if generation_basis
+                       else {"authorization_basis"} if exact_basis else set())
                 or any(not valid_argument(k, value[k]) for k in _OPERATIONS[op])):
             raise ValueError
         return value
@@ -112,9 +127,10 @@ def decode_b64(value, max_length):
 
 
 class Protocol:
-    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False):
+    def __init__(self, pairing, store, binding_valid, telemetry=None, history=None, journal=None, scenarios=lambda session, permission: None, command_inspection=None, generation=None, autonomous_available=lambda session: False, vehicle_refresh=None):
         self.pairing = pairing
         self.telemetry = telemetry
+        self.vehicle_refresh = vehicle_refresh
         self.history = history
         self.journal = journal
         self.scenarios = scenarios
@@ -195,10 +211,32 @@ class Protocol:
                     self.scenarios(self.session, permission) is not None
                     for permission in ("scenario.read", "scenario.create", "scenario.delete", "scenario.control")
                     if self.session.permits(permission))
+                result["vehicle_refresh_available"] = (
+                    self.vehicle_refresh is not None and self.session.permits("vehicle.read")
+                    and self.vehicle_refresh.available(self.session))
+                result["sensor_catalog_version"] = SENSOR_CATALOG_VERSION if result["vehicle_data_available"] else 0
                 result["scenario_schema_version"] = SCHEMA_VERSION
                 result["scenarios_available"] = self.autonomous_available(self.session)
                 result["commands_available"] = (self.command_inspection is not None
                     and self.command_inspection.available(self.session))
+                if self.command_inspection is not None:
+                    result["additional_action_catalog_version"] = 1
+                    result["additional_actions"] = self.command_inspection.additional_catalog(self.session)
+                    result["manual_session_actions"] = self.command_inspection.manual_session_actions(self.session)
+                    result["manual_command_actions"] = self.command_inspection.manual_command_actions(self.session)
+                    result["tecel_session_closed"] = self.command_inspection.session_closed(self.session)
+                    result["tecel_session_independent"] = self.command_inspection.tecel_session_independent(self.session)
+                    result["native_cached_autostart_actions"] = self.command_inspection.native_cached_autostart_actions(self.session)
+                    retained_offer = getattr(self.command_inspection, "native_retained_start_offer", None)
+                    if callable(retained_offer):
+                        retained = retained_offer(self.session)
+                        if retained is not None:
+                            result["native_retained_start"] = retained
+                    manual_offer = getattr(self.command_inspection, "native_manual_tecel_start_offer", None)
+                    if callable(manual_offer):
+                        manual = manual_offer(self.session)
+                        if manual is not None:
+                            result["native_manual_tecel_start"] = manual
                 result["events_available"] = (
                     self.telemetry is not None and self.session.permits("vehicle.events")
                     and (self.session.permits("vehicle.read") or self.session.permits("vehicle.location")))
@@ -214,6 +252,22 @@ class Protocol:
                     raise TelemetryUnavailable
                 result = self.telemetry.snapshot(entry_id, location=op == "vehicle.location", display=True)
                 self.session.authorized_entry(permission)
+            elif op == "vehicle.state_extended":
+                entry_id = self.session.authorized_entry("vehicle.read")
+                if self.telemetry is None:
+                    raise TelemetryUnavailable
+                location = self.session.permits("vehicle.location")
+                if location:
+                    self.session.authorized_entry("vehicle.location")
+                result = self.telemetry.extended_snapshot(entry_id, location_allowed=location)
+                self.session.authorized_entry("vehicle.read")
+                if location:
+                    self.session.authorized_entry("vehicle.location")
+            elif op == "vehicle.refresh":
+                self.session.authorized_entry("vehicle.read")
+                status = (await self.vehicle_refresh.request(self.session)
+                          if self.vehicle_refresh is not None else "unavailable")
+                result = {"status": status}
             elif op == "vehicle.history":
                 entry_id = self.session.authorized_entry("vehicle.history")
                 key = request["field"]
@@ -246,7 +300,18 @@ class Protocol:
             elif op == "command.prepare":
                 if self.command_inspection is None:
                     raise TelemetryUnavailable
-                result = self.command_inspection.prepare(self.session, request["action"])
+                if request.get("authorization_basis") == NATIVE_CACHED_AUTOSTART:
+                    result = self.command_inspection.prepare(self.session, request["action"], native_cached=True)
+                elif request.get("authorization_basis") == NATIVE_MANUAL_TECEL_START:
+                    prepare = getattr(self.command_inspection, "prepare_manual_tecel_start", None)
+                    if not callable(prepare):
+                        raise CommandDenied
+                    result = prepare(self.session, request["proof_generation"])
+                elif request.get("authorization_basis") == NATIVE_RETAINED_START:
+                    result = self.command_inspection.prepare(self.session, request["action"], native_retained=True,
+                                                             proof_generation=request["proof_generation"])
+                else:
+                    result = self.command_inspection.prepare(self.session, request["action"])
             elif op == "command.execute":
                 if self.command_inspection is None or request["confirm"] is not True:
                     raise SessionError("Confirmation required")

@@ -3,10 +3,11 @@
     "step": {
       "user": {
         "title": "Select a vehicle",
-        "description": "Choose a vehicle and optionally its external HTTPS address. The integration detects the local HTTPS address automatically.",
+        "description": "Choose a vehicle and optionally its external HTTPS address. The integration detects the local HTTPS address automatically. Enter a custom service name or leave it blank to use the selected vehicle label.",
         "data": {
           "vehicle": "Vehicle",
-          "external_url": "External HTTPS address (optional)"
+          "external_url": "External HTTPS address (optional)",
+          "name": "Service name (optional)"
         }
       }
     },
@@ -42,7 +43,7 @@
       },
       "confirm": {
         "title": "Confirm phone",
-        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later. With HTTP, use only a trusted LAN: the QR and browser session themselves are not encrypted.",
+        "description": "QR expires in 5 minutes. A new phone receives all RAK HA permissions for this vehicle. Enter its six-digit code to approve it. You can restrict or revoke access later. With HTTP, use only a trusted LAN: the QR and browser session themselves are not encrypted.\n\nTo copy the invitation instead of scanning the QR code, select and copy the entire text below. Do not share it with untrusted people.\n\n```\n{invitation_text}\n```",
         "data": {
           "qr": "QR code",
           "code": "Confirmation code"
@@ -56,11 +57,12 @@
       },
       "phone": {
         "title": "Phone permissions",
-        "description": "Revocation prevents the phone from reconnecting.",
+        "description": "After an update, new commands may require permission. Select individual permissions or explicitly grant all additional manual actions. No re-pairing is needed. Revocation prevents the phone from connecting.",
         "data": {
           "permissions": "Permissions",
           "revoke": "Revoke access",
-          "confirm": "Confirm change"
+          "confirm": "Confirm change",
+          "grant_extra": "Grant all additional manual actions (including previously disabled ones)"
         }
       },
       "autonomous": {
@@ -112,10 +114,31 @@
         "command_guard_off": "Disarm",
         "command_start": "Start engine",
         "command_stop": "Stop engine",
+        "command_autolaunch_extend": "Extend remote start",
+        "command_trunk_open": "Open trunk",
+        "command_search_on": "Find vehicle",
+        "command_search_off": "Stop vehicle search",
+        "command_heater_on": "Turn on preheater",
+        "command_heater_off": "Turn off preheater",
+        "command_trunk_close": "Close trunk",
+        "command_heater_extend": "Extend heater",
+        "command_preheat_on": "Start preheating",
+        "command_preheat_off": "Stop preheating",
+        "command_fan_on": "Start ventilation",
+        "command_fan_off": "Stop ventilation",
+        "command_video_on": "Turn on video recorder",
+        "command_video_off": "Turn off video recorder",
+        "command_comfort_on": "Enable seasonal comfort",
+        "command_comfort_off": "Disable seasonal comfort",
+        "command_alarm_on": "Activate alarm",
+        "command_alarm_off": "Deactivate alarm",
         "scenario_read": "View scenarios",
         "scenario_create": "Create scenarios",
         "scenario_delete": "Delete scenarios",
-        "scenario_control": "Enable and disable scenarios"
+        "scenario_control": "Enable and disable scenarios",
+        "command_siren_on": "Siren on",
+        "command_siren_off": "Siren off",
+        "command_autolaunch_combined": "Combined engine and heater start"
       }
     }
   },

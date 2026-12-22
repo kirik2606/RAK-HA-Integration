@@ -29,7 +29,10 @@ RETENTION = timedelta(days=90)
 START_RETENTION = timedelta(days=3)
 MAX_BYTES = 16 * 1024 * 1024
 ACTIONS = frozenset({"start", "stop", "guard_on", "guard_off"})
-JOURNAL_ACTIONS = ACTIONS | {"notify"}
+EXTRA_ACTIONS = frozenset({"autolaunch_extend", "trunk_open", "search_on", "search_off", "heater_on", "heater_off", "trunk_close", "heater_extend", "preheat_on", "preheat_off", "fan_on", "fan_off", "video_on", "video_off", "comfort_on", "comfort_off", "alarm_on", "alarm_off", "siren_on", "siren_off", "autolaunch_combined"})
+MANUAL_ACTIONS = ACTIONS | EXTRA_ACTIONS
+AUTO_JOURNAL_ACTIONS = ACTIONS | {"notify"}
+JOURNAL_ACTIONS = MANUAL_ACTIONS | {"notify"}
 STATUSES = frozenset({"conditions_not_met", "blocked", "sent", "confirmed", "unknown", "failed"})
 
 
@@ -97,7 +100,8 @@ def validate(data):
                 identifier = canonical_uuid(row["attempt_id"])
                 if (identifier in seen or timestamp(row["at"]) > last
                         or row["action"] not in JOURNAL_ACTIONS
-                        or (row["origin"] == "manual" and row["action"] not in ACTIONS)
+                        or (row["origin"] == "manual" and row["action"] not in MANUAL_ACTIONS)
+                        or (row["origin"] == "automatic" and row["action"] not in AUTO_JOURNAL_ACTIONS)
                         or row["origin"] not in ("manual", "automatic")
                         or row["status"] not in STATUSES):
                     raise ValueError
@@ -318,7 +322,8 @@ class ExecutionLedger:
     async def async_record_blocked(self, scope, action, origin, *, now=None, scenario_id=None):
         """Record a refusal, without consuming a start attempt."""
         if (action not in JOURNAL_ACTIONS or origin not in ("manual", "automatic")
-                or (origin == "manual" and action not in ACTIONS)):
+                or (origin == "manual" and action not in MANUAL_ACTIONS)
+                or (origin == "automatic" and action not in AUTO_JOURNAL_ACTIONS)):
             raise ValueError("Unsupported operation")
         if scenario_id is not None:
             canonical_uuid(scenario_id)
@@ -355,7 +360,7 @@ class ExecutionLedger:
 
     async def async_reserve_manual(self, scope, action, *, now=None):
         """Reserve before sending. Server-generated ID, no retry path."""
-        if action not in ACTIONS:
+        if action not in MANUAL_ACTIONS:
             raise ValueError("Unsupported command")
         async with self.lock:
             if self._data is None:

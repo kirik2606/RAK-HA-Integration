@@ -16,13 +16,15 @@ from .recovery import RecoveryError
 from .pairing import PairingError
 from .native_management import ensure_management
 from .scenario_ownership import OwnershipError
-from .qr_form import invitation_schema
+from .qr_form import invitation_schema, invitation_text
 from .security_store import PERMISSIONS, SecurityStorageError
+from .execution import EXTRA_ACTIONS
 
 from .addresses import valid_address
 from .network_policy import trusted_admin_context
 from .const import CONF_EXTERNAL_URL, CONF_LOCAL_URL, CONF_VEHICLE, DOMAIN, CONF_AUTONOMOUS_ALLOWED
-from .vehicles import discover
+from .vehicles import discover, source_conflict
+from .const import SOURCE_DOMAINS
 
 
 # HA translation keys cannot contain dots. Keep the public permission
@@ -30,8 +32,13 @@ from .vehicles import discover
 PERMISSION_OPTIONS = {permission.replace(".", "_"): permission for permission in PERMISSIONS}
 
 
-def selected_permissions(values):
-    return [PERMISSION_OPTIONS[value] for value in values]
+def selected_permissions(values, *, grant_extra=False):
+    selected = {PERMISSION_OPTIONS[value] for value in values}
+    # Never infer new grants from legacy permissions. Only an explicit,
+    # confirmed administrator choice adds the complete manual catalog.
+    if grant_extra is True:
+        selected.update("command." + action for action in EXTRA_ACTIONS)
+    return sorted(selected)
 
 
 def address_fields(defaults=None):
@@ -64,11 +71,15 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if selected is None:
                 errors[CONF_VEHICLE] = "vehicle_unavailable"
             if not errors:
-                binding, _label = selected
+                binding, label = selected
+                # Both providers use the same cloud vehicle ID and execution ledger.
+                # Do not create two gateways to one vehicle via different providers.
                 await self.async_set_unique_id(binding.unique_id)
                 self._abort_if_unique_id_configured()
+                if source_conflict(self.hass, binding.as_data()):
+                    return self.async_abort(reason="already_configured")
                 return self.async_create_entry(
-                    title="RAK HA",
+                    title=user_input.get("name", "").strip() or label,
                     data=binding.as_data(),
                     options={
                         CONF_LOCAL_URL: "",
@@ -81,11 +92,15 @@ class RakHaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 selector.SelectSelectorConfig(
                     options=[
                         {"value": device_id, "label": label}
-                        for device_id, (_, label) in sorted(candidates.items())
+                        for device_id, (_, label) in sorted(candidates.items(),
+                            key=lambda item: (SOURCE_DOMAINS.index(item[1][0].domain),
+                                              item[1][1].casefold(), item[0]))
                     ],
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
+            probatio.Optional("name", default=(user_input or {}).get("name", "")):
+                selector.TextSelector(),
             **address_fields(user_input),
         }
         return self.async_show_form(
@@ -294,6 +309,7 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                 return self.async_abort(reason="pairing_complete")
         return self.async_show_form(
             step_id="confirm", errors=errors,
+            description_placeholders={"invitation_text": invitation_text(invitation)},
             data_schema=invitation_schema(invitation).extend({
                 probatio.Required("code"): selector.TextSelector(),
             }),
@@ -341,12 +357,14 @@ class RakHaOptionsFlow(config_entries.OptionsFlow):
                         ok = await runtime.async_revoke(client_id, entry_id)
                     else:
                         ok = await runtime.async_change_permissions(
-                            client_id, entry_id, selected_permissions(user_input.get("permissions", [])))
+                            client_id, entry_id, selected_permissions(user_input.get("permissions", []),
+                                grant_extra=user_input.get("grant_extra", False)))
                 except SecurityStorageError:
                     return self.async_abort(reason="security_unavailable")
                 return self.async_abort(reason="phone_saved" if ok else "phone_unavailable")
         return self.async_show_form(step_id="phone", errors=errors, data_schema=probatio.Schema({
             probatio.Required("permissions", default=[p.replace(".", "_") for p in clients[client_id]]): self._permissions(),
+            probatio.Optional("grant_extra", default=False): selector.BooleanSelector(),
             probatio.Required("revoke", default=False): selector.BooleanSelector(),
             probatio.Required("confirm", default=False): selector.BooleanSelector(),
         }))
