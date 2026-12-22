@@ -1,0 +1,41 @@
+name: Stage exact RAK 2.0.13 draft (do not publish)
+on:
+  push:
+    branches: ['audit/draft-2.0.13-tecel-timer-20261222']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rak-draft-only-2.0.13
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/audit/draft-2.0.13-tecel-timer-20261222'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate immutable inputs, tag absence and package; no writes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/rak_draft_release.py verify .github/rak_draft_inputs.json
+  stage-private-draft:
+    needs: preflight
+    if: github.repository == 'kirik2606/RAK-HA-Integration' && github.ref == 'refs/heads/audit/draft-2.0.13-tecel-timer-20261222'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reverify and create exact private draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/rak_draft_release.py draft .github/rak_draft_inputs.json

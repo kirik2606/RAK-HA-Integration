@@ -1,0 +1,56 @@
+{
+  "repo": "kirik2606/RAK-HA-Integration",
+  "prior_latest": "v2.0.12",
+  "prior_sha": "fa4e0c8305a3b344c302753fe6942665beae9eac",
+  "tag": "v2.0.13",
+  "version": "2.0.13",
+  "title": "RAK HA Integration 2.0.13",
+  "branch": "audit/stable-2.0.13-tecel-timer-20261222",
+  "head_sha": "eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+  "expected_parents": [
+    "47a168a234b66f5c53ade6bd2bdeeaf923672383"
+  ],
+  "run_id": 50993006454,
+  "workflow_file": "validate-stable-2.0.13.yml",
+  "required_jobs": [
+    "marketplace-validation",
+    "validated-package",
+    "Exact Car 2.0.9 with Gateway 2.0.13",
+    "Exact Car 2.0.10 with Gateway 2.0.13",
+    "Build unchanged Android 5.4.16 probe",
+    "Android 5.4.16 vs Gateway 2.0.13 (API 35)"
+  ],
+  "parallel_gates": [
+    [
+      50993006507,
+      [
+        "foundation"
+      ]
+    ],
+    [
+      50993006490,
+      [
+        "build",
+        "emulator (29)",
+        "emulator (35)"
+      ]
+    ],
+    [
+      50993006417,
+      [
+        "hassfest"
+      ]
+    ]
+  ],
+  "artifact_id": 17518523376,
+  "artifact_name": "rak-gateway-213-candidate-eb46bbaa8c35e9adea39109a93acd18bf2084c84",
+  "outer_zip_sha256": "f301a859eeab523eb21522738cacb3359df49b3ecf5c781ecfd548f163e31b28",
+  "asset": "rak_ha-2.0.13.zip",
+  "asset_size": 113920,
+  "asset_sha256": "359282fde2f3b3e5c73226b01c7180411b6d11550c965bf193ae2bf1d20cfe2d",
+  "manifest_in_asset": "custom_components/rak_ha/manifest.json",
+  "notes_at_candidate": "docs/RELEASE_2.0.13.md",
+  "workflow_id": 463475272,
+  "domain": "rak_ha",
+  "draft_branch": "audit/draft-2.0.13-tecel-timer-20261221"
+}
