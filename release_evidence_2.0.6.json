@@ -1,0 +1,16 @@
+{
+  "version": "2.0.6",
+  "baseline": "b9291bb7da454655e86076c01289f055b205621d",
+  "stable_car_sha": "2cad7fb356f37207adc1ff42f54e6cdf6b0aa59b",
+  "owner_release_approval": {
+    "status": "approved",
+    "basis": "Owner explicitly approved stable promotion after full CI without owner manual verification."
+  },
+  "owner_validation": {
+    "status": "not_retested",
+    "basis": "Validation uses isolated Home Assistant and Android emulators; no physical vehicle test."
+  },
+  "ci": {
+    "status": "required_before_publish"
+  }
+}

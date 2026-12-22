@@ -7,7 +7,7 @@ from homeassistant.components.recorder.history import state_changes_during_perio
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from . import active_binding
-from .const import CONF_DEVICE_ID
+from .const import CONF_DEVICE_ID, source_domain
 from .telemetry import DISPLAY_FIELDS, LOCATION, TelemetryUnavailable, project, resolve_entity
 
 MAX_POINTS = 200
@@ -54,7 +54,7 @@ class History:
         # This is not a full historical ownership ledger.
         cutoff = max(entity.created_at, entity.modified_at,
                      device.created_at, device.modified_at)
-        return entity_id, entity.id, device.id, cutoff
+        return entity_id, entity.id, device.id, cutoff, source_domain(entry.data)
 
     async def read(self, entry_id, key, start, end):
         field = DISPLAY_FIELDS.get(key) or LOCATION.get(key)
@@ -62,7 +62,7 @@ class History:
             raise ValueError("Unsupported history field")
         start, end = parse_period(start, end)
         binding = self._binding(entry_id, field)
-        entity_id, _, _, cutoff = binding
+        entity_id, _, _, cutoff, source = binding
         effective_start = max(start, cutoff)
         result = {
             "field": key, "points": [], "truncated": False, "next_start": None,
@@ -98,5 +98,5 @@ class History:
             result["truncated"] = True
             if states[MAX_POINTS - 1].last_updated < states[MAX_POINTS].last_updated:
                 result["next_start"] = states[MAX_POINTS - 1].last_updated.isoformat()
-        result["points"] = [project(state, field, display=True) for state in states[:MAX_POINTS]]
+        result["points"] = [project(state, field, display=True, source=source, historical=True) for state in states[:MAX_POINTS]]
         return result

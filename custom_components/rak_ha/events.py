@@ -11,7 +11,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import active_binding
-from .telemetry import DISPLAY_FIELDS, LOCATION, TelemetryUnavailable, resolve_entity
+from .telemetry import LOCATION, TelemetryUnavailable, display_fields, resolve_entity
 from .sessions import SessionError
 
 WAIT_SECONDS = 3
@@ -53,7 +53,7 @@ class Subscription:
         if not active_binding(self.hass, self.entry_id):
             raise TelemetryUnavailable
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        fields = LOCATION if self.scope == "location" else DISPLAY_FIELDS
+        fields = LOCATION if self.scope == "location" else display_fields(self.hass, entry.data)
         return {key: resolve_entity(self.hass, entry.data, field)
                 for key, field in fields.items()}
 
@@ -86,10 +86,10 @@ class Subscription:
         try:
             while True:
                 self._authorize()
-                # Validate registry even on a timeout, without exposing names.
-                if self._mapping() != self.mapping:
-                    raise TelemetryUnavailable("Registry changed; subscribe again")
-                if self.dirty.is_set():
+                # Expiry of source freshness is itself a projection change,
+                # even if HA has not yet published a new state event.
+                remaining = deadline - monotonic()
+                if self.dirty.is_set() or remaining <= 0:
                     self.dirty.clear()
                     current = self._snapshot()
                     delta = {key: value for key, value in current["fields"].items()
@@ -101,7 +101,10 @@ class Subscription:
                         return {"sequence": self.sequence, "kind": "delta",
                                 "scope": self.scope, "fields": delta,
                                 "coalesced": True, "safety_evidence_available": False}
-                remaining = deadline - monotonic()
+                elif self._mapping() != self.mapping:
+                    # _snapshot already validated on delivery and timeout.
+                    # Keep the same registry check on every waiting heartbeat.
+                    raise TelemetryUnavailable("Registry changed; subscribe again")
                 if remaining <= 0:
                     self._authorize()
                     return {"sequence": self.sequence, "kind": "idle", "scope": self.scope}

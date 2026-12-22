@@ -1,3 +1,4 @@
+import unittest
 """Internal command and logical scenario tests. No HA command or automation service."""
 import asyncio
 from copy import deepcopy
@@ -122,6 +123,11 @@ class Commands(IsolatedAsyncioTestCase):
         fields["rpm"]["value"] = 0
         fields["connection"]["value"] = False
         self.assertEqual(automatic_source_reason({"fields": fields}, "start"), "connection_unavailable")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "start", session_independent=True))
+        fields["speed"]["value"] = 1
+        self.assertEqual(automatic_source_reason({"fields": fields}, "start", session_independent=True), "vehicle_moving")
+        fields["speed"]["value"] = None
+        self.assertEqual(automatic_source_reason({"fields": fields}, "start", session_independent=True), "motion_unknown")
 
     async def test_native_dispatch_reserves_and_rechecks(self):
         self.ledger.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
@@ -327,3 +333,15 @@ class Scenarios(TestCase):
 
 if __name__ == "__main__":
     main(verbosity=2)
+
+
+class KnownGuardTests(unittest.TestCase):
+    def test_no_duplicate_guard_operations(self):
+        fields = {"guard": {"value": False, "quality": "unverified"}}
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_off"), "already_open")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "guard_on"))
+        fields["guard"]["value"] = True
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_on"), "already_guarded")
+        self.assertIsNone(automatic_source_reason({"fields": fields}, "guard_off"))
+        fields["central_lock"] = {"value": True, "quality": "unverified"}
+        self.assertEqual(automatic_source_reason({"fields": fields}, "guard_off"), "already_open")

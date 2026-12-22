@@ -205,7 +205,10 @@ def test_native_pairing_ui(admin, ordinary, entry):
     form = menu(admin, entry, "pair")
     assert form["step_id"] == "confirm"
     fields = {f["name"]: f for f in form["data_schema"]}
-    qr = json.loads(fields["qr"]["selector"]["qr_code"]["data"])
+    qr_text = fields["qr"]["selector"]["qr_code"]["data"]
+    assert form["description_placeholders"]["invitation_text"] == qr_text
+    assert "invitation_text" not in fields
+    qr = json.loads(qr_text)
     expect("GET", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary)
     expect("POST", OPTIONS + "/" + form["flow_id"], (401, 403), token=ordinary,
            body={"code": "000000"})
@@ -228,6 +231,12 @@ def test_native_pairing_ui(admin, ordinary, entry):
     assert set(permissions["default"]) == {
         "vehicle_read", "vehicle_history", "vehicle_events", "vehicle_location",
         "command_guard_on", "command_guard_off", "command_start", "command_stop",
+        "command_autolaunch_extend", "command_trunk_open", "command_search_on",
+        "command_search_off", "command_heater_on", "command_heater_off",
+        "command_trunk_close", "command_heater_extend", "command_preheat_on", "command_preheat_off",
+        "command_fan_on", "command_fan_off", "command_video_on", "command_video_off",
+        "command_comfort_on", "command_comfort_off", "command_alarm_on", "command_alarm_off",
+        "command_siren_on", "command_siren_off", "command_autolaunch_combined",
         "scenario_read", "scenario_create", "scenario_delete", "scenario_control",
     }
     changed = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
@@ -241,6 +250,21 @@ def test_native_pairing_ui(admin, ordinary, entry):
     ) == "True"
     expect("POST", ENTRIES + "/" + entry + "/reload", 200, token=admin)
     loaded(admin, "rak_ha")
+    phones = menu(admin, entry, "phones")
+    phone = submit(admin, phones, {"client": client}, OPTIONS)
+    # A legacy/restricted grant remains unchanged after reload. Explicit
+    # administrator approval upgrades only the additional manual permissions.
+    saved = next(f for f in phone["data_schema"] if f["name"] == "permissions")
+    assert set(saved["default"]) == {"vehicle_read", "vehicle_history"}
+    upgraded = submit(admin, phone, {"permissions": ["vehicle_read", "vehicle_history"],
+                                     "grant_extra": True, "revoke": False, "confirm": True}, OPTIONS)
+    assert upgraded["reason"] == "phone_saved"
+    assert container_python(
+        "from pathlib import Path; import json; "
+        "d=json.loads(Path('/config/.storage/rak_ha.security').read_bytes()); "
+        "c=next(iter(d['data']['clients'].values())); "
+        "print(set(c['permissions'])==set(['vehicle.read','vehicle.history','command.autolaunch_extend','command.trunk_open','command.search_on','command.search_off','command.heater_on','command.heater_off','command.trunk_close','command.heater_extend','command.preheat_on','command.preheat_off','command.fan_on','command.fan_off','command.video_on','command.video_off','command.comfort_on','command.comfort_off','command.alarm_on','command.alarm_off','command.siren_on','command.siren_off','command.autolaunch_combined']) and not c['revoked'])"
+    ) == "True"
     phones = menu(admin, entry, "phones")
     phone = submit(admin, phones, {"client": client}, OPTIONS)
     blocked = submit(admin, phone, {"permissions": [], "revoke": True, "confirm": False}, OPTIONS)
@@ -465,15 +489,21 @@ def test_native_extended_actions(admin, entry, label):
     speed = "sensor." + stem + "_speed"
     old_speed = expect("GET", "/api/states/" + speed, 200, token=admin)
     old_battery = expect("GET", "/api/states/" + battery, 200, token=admin)
+    guard = "binary_sensor." + stem + "_guard"
+    lock = "binary_sensor." + stem + "_central_lock"
+    old_guard = expect("GET", "/api/states/" + guard, 200, token=admin)
+    old_lock = expect("GET", "/api/states/" + lock, 200, token=admin)
     def set_state(entity, value, attrs):
         expect("POST", "/api/states/" + entity, 200, token=admin,
                body={"state": str(value), "attributes": attrs})
-    # The explicit owner decision removes vehicle-state vetoes for these
-    # actions only. The strict start/stop tests run separately.
+    # Guard actions retain their agreed separate movement policy, but must
+    # not duplicate an already reached state. Start/stop tested separately.
     set_state(speed, 42, {"unit_of_measurement": "km/h"})
     initial = ws_call(admin, type="rak_ha_foundation_lab/press_counts")["result"]
     expected = dict(initial)
     for action in ("guard_on", "guard_off", "notify"):
+        set_state(guard, "off" if action == "guard_on" else "on", old_guard["attributes"])
+        set_state(lock, "off", old_lock["attributes"])
         set_state(battery, 12.5, {})
         compiled = ws_call(admin, type="rak_ha_foundation_lab/native_compile",
                            operation=action)["result"]
@@ -519,6 +549,8 @@ def test_native_extended_actions(admin, entry, label):
         await_entity(admin, key, present=False)
     set_state(speed, old_speed["state"], old_speed["attributes"])
     set_state(battery, old_battery["state"], old_battery["attributes"])
+    set_state(guard, old_guard["state"], old_guard["attributes"])
+    set_state(lock, old_lock["state"], old_lock["attributes"])
     grant = menu(admin, entry, "autonomous")
     assert submit(admin, grant, {"allow": False, "confirm": True}, OPTIONS)["type"] == "create_entry"
     print("PASS: actual native guard on/off synthetic counters and HA notification; direct invocation denied", flush=True)
@@ -660,13 +692,15 @@ def main():
     choices = selection(flow)
     assert len(choices) == 2, "Two synthetic vehicles expected"
     selected = choices[0]["value"]
-    data = {"vehicle": selected, "external_url": "http://example.invalid"}
+    data = {"vehicle": selected, "external_url": "http://example.invalid", "name": "  My first car  "}
     invalid = submit(admin, flow, data)
     assert invalid["type"] == "form" and invalid["errors"]["external_url"] == "invalid_external_url"
     data["external_url"] = "https://example.invalid"
     created = submit(admin, invalid, data)
     assert created["type"] == "create_entry"
-    entry = loaded(admin, "rak_ha")[0]["entry_id"]
+    configured = loaded(admin, "rak_ha")[0]
+    assert configured["title"] == "My first car"
+    entry = configured["entry_id"]
 
     duplicate = submit(admin, start(admin, "rak_ha"), data)
     assert duplicate["type"] == "abort" and duplicate["reason"] == "already_configured"
@@ -731,13 +765,15 @@ def main():
     assert ws_call(admin, type="rak_ha_foundation_lab/ledger", operation="verify")["success"]
     print("PASS: persisted execution journal and limits after reload", flush=True)
     test_native_pairing_ui(admin, ordinary, entry)
-    test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"])
-    test_native_autonomous_start(admin, entry, choices[0]["label"])
-    test_native_autonomous_stop(admin, entry, choices[0]["label"])
-    test_native_extended_actions(admin, entry, choices[0]["label"])
+    test_route(admin, entry, menu, submit, OPTIONS, ws_call, choices[0]["label"].split(" · ", 1)[0])
+    test_native_autonomous_start(admin, entry, choices[0]["label"].split(" · ", 1)[0])
+    test_native_autonomous_stop(admin, entry, choices[0]["label"].split(" · ", 1)[0])
+    test_native_extended_actions(admin, entry, choices[0]["label"].split(" · ", 1)[0])
     test_package_reinstall(admin, entry)
     test_known_restore_hold(admin, entry)
     test_simplified_menu(admin, entry)
+    from test_rak_car_source import test_rak_car_source
+    test_rak_car_source(admin, entry, choices[0]["label"].split(" · ", 1)[0])
     expect("GET", "/api/rak_ha/v1/connect", 404, token=admin)
     expect("GET", "/api/rak_ha/v1/connect", 404)
     expect("DELETE", ENTRIES + "/" + source_entry, 200, token=admin)

@@ -170,7 +170,23 @@ def test_route(admin, entry, menu, submit, options, ws_call, selected_label):
         assert state["battery_voltage"]["unit"] == "V"
         assert state["battery_voltage"]["quality"] == "unverified"
         caps = c.call("capabilities")["result"]
-        assert len(caps["permissions"]) == 12 and caps["scenario_management_available"]
+        assert set(caps["permissions"]) == {
+            "vehicle.read", "vehicle.history", "vehicle.events", "vehicle.location",
+            "command.guard_on", "command.guard_off", "command.start", "command.stop",
+            "command.autolaunch_extend", "command.trunk_open", "command.search_on",
+            "command.search_off", "command.heater_on", "command.heater_off",
+            "command.trunk_close", "command.heater_extend", "command.preheat_on", "command.preheat_off",
+            "command.fan_on", "command.fan_off", "command.video_on", "command.video_off",
+            "command.comfort_on", "command.comfort_off", "command.alarm_on", "command.alarm_off",
+            "command.siren_on", "command.siren_off", "command.autolaunch_combined",
+            "scenario.read", "scenario.create", "scenario.delete", "scenario.control",
+        } and caps["scenario_management_available"]
+        assert caps["additional_action_catalog_version"] == 1
+        # The legacy fixture cannot expose extra actions merely by granting permissions.
+        assert caps["additional_actions"] == []
+        for action in ("autolaunch_extend", "trunk_open", "search_on", "search_off", "heater_on", "heater_off"):
+            assert not c.call("command.check", action=action)["result"]["available"]
+            assert not c.call("command.prepare", action=action)["ok"]
         assert c.call("scenario.list")["ok"]
         assert caps["scenario_schema_version"] == 1
         catalog = c.call("scenario.schema")["result"]

@@ -132,15 +132,15 @@ def validate_scenario(spec, existing_count):
     return {"valid": True, "enabled": False, "execution_available": False}
 
 
-def conditions_met(node, fields):
+def conditions_met(node, fields, *, accepted_qualities=("valid",)):
     """Evaluate validated logical conditions only; never authorizes a command."""
     if node is None:
         return True
     if "group" in node:
-        checks = [conditions_met(child, fields) for child in node["children"]]
+        checks = [conditions_met(child, fields, accepted_qualities=accepted_qualities) for child in node["children"]]
         return all(checks) if node["group"] == "and" else any(checks)
     reading = fields.get(node["field"])
-    if not isinstance(reading, dict) or reading.get("quality") != "valid":
+    if not isinstance(reading, dict) or reading.get("quality") not in accepted_qualities:
         return False
     actual, expected, op = reading.get("value"), node["value"], node["operator"]
     if type(expected) is bool:
