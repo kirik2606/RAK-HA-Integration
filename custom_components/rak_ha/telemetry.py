@@ -456,6 +456,37 @@ def phase_command(hass, binding, action, *, tecel_adapter=False):
     return last_off or adapter_owns_missing
 
 
+def _tecel_timer_continuation(target, phase_state, mode_state, timer, now):
+    """Report only a native ticking minute sample; never renew the phase pair or Start/Stop."""
+    if (target is None or phase_provider(target[0]) != "prizrak" or not timer
+            or timer["quality"] not in ("unverified","stale") or timer["unit"] != "min"
+            or type(timer["value"]) is not int or not 1 <= timer["value"] <= 1440
+            or phase_state is None or mode_state is None
+            or phase_state.state != "on" or mode_state.state != "on"
+            or not all(source_observation_usable(row, at=now) for row in (phase_state,mode_state))):
+        return None
+    at = source_observed_at(phase_state, at=now)
+    if at is None or at != source_observed_at(mode_state, at=now):
+        return None
+    current = getattr(target[0], "active_timer_sample", None)
+    if not callable(current):
+        return None
+    sample = current(target[1])
+    if not (isinstance(sample, tuple) and len(sample)==2 and type(sample[0]) is int
+            and sample[0] == timer["value"] and isinstance(sample[1], datetime)
+            and sample[1].tzinfo is not None and sample[1].isoformat() == timer["ha_observed_at"]):
+        return None
+    get_reference = getattr(target[0], "active_timer_reference", None)
+    if not callable(get_reference):
+        return None
+    ref = get_reference(target[1])
+    if not (isinstance(ref,tuple) and len(ref)==2 and isinstance(ref[0],datetime)
+            and ref[0].tzinfo is not None and ref[0] <= sample[1] <= now
+            and now-ref[0] < timedelta(minutes=sample[0])):
+        return None
+    return ref[0]
+
+
 class Telemetry:
     def __init__(self, hass):
         self.hass = hass
@@ -494,9 +525,19 @@ class Telemetry:
                 # inconsistent pair for both old and new Android readers.
                 for key in ("remote_start_phase", "remote_start_session"):
                     result[key] = project(None, fields[key])
+            minutes_key = "remote_start_remaining_minutes"
+            continuation = phase in (None, "on") and _tecel_timer_continuation(
+                target, states.get("remote_start_phase"), states.get("remote_start_session"), result.get(minutes_key), now)
+            if continuation:
+                result[minutes_key]["tecel_active_timer"] = True
+                result[minutes_key]["tecel_timer_reference_at"] = continuation.isoformat()
+            elif (minutes_key in result and target is not None and phase_provider(target[0]) == "prizrak"
+                    and callable(getattr(target[0], "active_timer_reference", None))):
+                # Native adapter does not vouch for the retained HA entity at this instant.
+                result[minutes_key] = project(None,fields[minutes_key])
             if phase != "on":
                 for key in ("remote_start_remaining_minutes", "remote_start_until", "remote_start_remaining_seconds"):
-                    if key in result:
+                    if key in result and not (key == minutes_key and continuation):
                         result[key] = project(None, fields[key])
             if target is not None and phase_provider(target[0]) == "zont" and not _zont_explicit_block(
                     states.get("remote_start_readiness"), states.get("remote_start_reason"), now):

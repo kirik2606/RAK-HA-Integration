@@ -79,6 +79,43 @@ class TecelPhaseGateway(IsolatedAsyncioTestCase):
     def _fields(self):
         return self.telemetry.snapshot("gateway", display=True)["fields"]
 
+    def test_quiet_native_phase_keeps_only_exact_ticking_timer_without_restoring_stop(self):
+        self._phase("on", "on", age=180)
+        timer = self.states["sensor.minutes"]
+        observed = datetime.fromisoformat(timer.attributes["field_observed_at"])
+        self.assertIsNone(self._fields()["remote_start_remaining_minutes"]["value"])
+        self.client.active_timer_sample = lambda vehicle: (19, observed) if vehicle == 42 else None
+        self.client.active_timer_reference = lambda vehicle: (observed-timedelta(seconds=70),1) if vehicle == 42 else None
+        fields = self._fields()
+        self.assertTrue(fields["remote_start_remaining_minutes"]["tecel_active_timer"])
+        self.assertEqual(fields["remote_start_remaining_minutes"]["value"], 19)
+        self.assertIsNone(fields["remote_start_phase"]["value"])
+        self.assertIsNone(fields["remote_start_session"]["value"])
+        self.client.active_timer_sample = lambda _: (19, observed-timedelta(seconds=1))
+        self.assertIsNone(self._fields()["remote_start_remaining_minutes"]["value"])
+        self.client.active_timer_sample = lambda _: (19, observed)
+        self._phase("off", "off", age=300)
+        self.assertIsNone(self._fields()["remote_start_remaining_minutes"]["value"])
+        self._phase("on", "on", age=180)
+        self.coordinator.catalog += [{"device_id": "42"}]
+        self.assertNotIn("tecel_active_timer",self._fields().get("remote_start_remaining_minutes",{}))
+
+    def test_source_age_can_expire_before_ha_receipt_and_does_not_change_phase(self):
+        self._phase("on","on")
+        self.states["sensor.minutes"] = self._state("2",unit_of_measurement="min")
+        observed = datetime.fromisoformat(self.states["sensor.minutes"].attributes["field_observed_at"])
+        self.client.active_timer_sample = lambda vehicle: (2,observed)
+        self.client.active_timer_reference = lambda vehicle: (observed-timedelta(seconds=70),1)
+        fields=self._fields()
+        row=fields["remote_start_remaining_minutes"]
+        self.assertEqual(row["tecel_timer_reference_at"], (observed-timedelta(seconds=70)).isoformat())
+        self.assertEqual(row["ha_observed_at"],observed.isoformat())
+        self.assertIsNone(row["vehicle_measured_at"])
+        self.client.active_timer_reference = lambda vehicle: (observed-timedelta(seconds=121),1)
+        fields=self._fields()
+        self.assertIsNone(fields["remote_start_remaining_minutes"]["value"])
+        self.assertEqual(fields["remote_start_phase"]["value"],"on")
+
     def test_exact_native_phase_and_same_sample_mode(self):
         for phase, raw, expected in (("off", "off", False), ("starting", "unknown", None), ("on", "on", True)):
             with self.subTest(phase=phase):
