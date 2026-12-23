@@ -1,5 +1,5 @@
 """Read-only interoperability with exact RAK Car source and HA entity classes."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from os import environ
 from time import time
 from types import SimpleNamespace
@@ -61,7 +61,7 @@ class SourceProjection(IsolatedAsyncioTestCase):
             ("sensor", RakCarSensor, SENSOR_TYPES), ("binary_sensor", RakCarBinarySensor, BINARY_SENSOR_TYPES),
         ):
             for field, info in fields.items():
-                if field not in {"latitude", "longitude", "ignition", "engine_running", "remote_start", "remote_start_phase",
+                if field not in {"latitude", "longitude", "ignition", "engine_running", "guard", "remote_start", "remote_start_phase",
                                  "program_neutral", "remote_start_readiness", "remote_start_reason",
                                  "remote_start_until", "remote_start_remaining_seconds",
                                  "remote_start_remaining_minutes"}:
@@ -153,12 +153,13 @@ class SourceProjection(IsolatedAsyncioTestCase):
             "autolaunchOnSettings": False, "autolaunchOffSettings": True, "autolaunchProlongate": True}}]
         client._session_discovered = client.watch_confirmed = True
         frames = []
+        ack = True
         async def fake_send(raw):
             frame = json.loads(raw.rstrip("\x1e"))
             frames.append(frame)
             # Fake transport ACK. The real Car/Gateway handling must not treat it as engine state.
-            await client._handle_record({"type":3, "invocationId":frame["invocationId"], "result":True})
-        client.websocket = SimpleNamespace(send=fake_send)
+            await client._handle_record({"type":3, "invocationId":frame["invocationId"], "result":ack})
+        client.websocket = SimpleNamespace(send=fake_send, close=AsyncMock())
         client._schedule_command_refresh = Mock()  # Never run post-dispatch provider traffic in this harness.
         self.bind(client, 42)
         def event(**fields):
@@ -178,7 +179,8 @@ class SourceProjection(IsolatedAsyncioTestCase):
             if permission not in grants:
                 raise SessionError("denied")
             return "gateway"
-        protocol = Protocol(None, None, lambda _:True, command_inspection=CommandInspection(self.hass))
+        protocol = Protocol(None, None, lambda _:True, telemetry=self.telemetry,
+                            command_inspection=CommandInspection(self.hass))
         protocol.session = SimpleNamespace(authorized_entry=authorize, permits=grants.__contains__,
                                            capabilities=lambda:{"permissions":sorted(grants)}, connection_id="session")
         async def read(op, **args):
@@ -200,7 +202,10 @@ class SourceProjection(IsolatedAsyncioTestCase):
         offer2 = await marker()
         self.assertNotEqual(offer2["proof_generation"], offer["proof_generation"])
         self.assertEqual(frames, [])
+        self.state(42)
         state_before = dict(client.field_observed_at[42])
+        wire_before = (await read("vehicle.state"))["result"]["fields"]
+        self.assertIs(wire_before["engine_running"]["value"], False)
         result = await read("command.prepare", action="start", authorization_basis=offer2["basis"],
                             proof_generation=offer2["proof_generation"])
         prepared = result["result"]
@@ -210,7 +215,35 @@ class SourceProjection(IsolatedAsyncioTestCase):
         self.assertFalse((await read("command.execute", offer_id=prepared["offer_id"], confirm=True))["ok"])
         self.assertEqual([(frame["target"],frame["arguments"]) for frame in frames], [("AutolaunchOn",[{"device_id":42}])])
         self.assertEqual(state_before, client.field_observed_at[42])
+        ack_only = (await read("vehicle.state"))["result"]["fields"]
+        self.assertEqual(ack_only["engine_running"], wire_before["engine_running"])
+        self.assertEqual(ack_only["remote_start_session"], wire_before["remote_start_session"])
         self.assertIsNone(await marker())
+        # Only the later source EventObject establishes physical running state.
+        event(autolaunch="EnabledStarted", ignition_switch="EngineStarted", rpm=1200)
+        self.state(42)
+        actual = (await read("vehicle.state"))["result"]["fields"]
+        self.assertIs(actual["engine_running"]["value"],True)
+        self.assertIs(actual["remote_start_session"]["value"],True)
+        stop_entity = "button.rak_car_42_autolaunch_off"
+        self.registry[stop_entity]=SimpleNamespace(domain="button",platform="rak_car",unique_id="rak_car_42_autolaunch_off",
+                                                 disabled_by=None,device_id="device",config_entry_id="source")
+        self.hass.states.async_set(stop_entity,"unknown")
+        async def reject_button_fallback(_call):
+            raise AssertionError("Native command unexpectedly used the HA button")
+        self.hass.services.async_register("button","press",reject_button_fallback)
+        grants.add("command.stop")
+        ack=False
+        response = await read("command.prepare",action="stop")
+        self.assertTrue(response["ok"],response)
+        failure = await read("command.execute",offer_id=response["result"]["offer_id"],confirm=True)
+        self.assertEqual(failure["result"]["status"],"unknown")
+        self.assertFalse((await read("command.execute",offer_id=response["result"]["offer_id"],confirm=True))["ok"])
+        self.assertEqual([frame["target"] for frame in frames],["AutolaunchOn","AutolaunchOff"])
+        no_stop_state=(await read("vehicle.state"))["result"]["fields"]
+        self.assertEqual(no_stop_state["engine_running"],actual["engine_running"])
+        self.assertEqual(no_stop_state["remote_start_session"],actual["remote_start_session"])
+        await client._disconnect()
 
     async def test_starline_wire_keeps_legacy_alias_and_exact_seconds(self):
         client, key = self.external(StarlineClient, "starline")
@@ -226,6 +259,62 @@ class SourceProjection(IsolatedAsyncioTestCase):
         self.assertIs(fields["engine_running"]["value"], True)
         self.assertEqual((fields["remote_start_remaining_seconds"]["value"],
                           fields["remote_start_remaining_seconds"]["unit"]), (520, "s"))
+
+    async def test_starline_only_exact_car_state_packet_clock_can_witness_after_dispatch(self):
+        import sys
+        from unittest.mock import AsyncMock
+        client,key=self.external(StarlineClient,"starline","12")
+        if not callable(getattr(client,"packet_provenance",None)):
+            self.assertNotEqual(environ.get("RAK_CAR_PACKET_CLOCK_EXPECTED"), "1")
+            self.skipTest("Legacy StarLine source does not expose per-packet provenance")
+        client._renew=AsyncMock()
+        base=int(time())
+        sent=datetime.fromtimestamp(base-20,timezone.utc)
+        class Device:
+            name=typename="Synthetic"
+            position=mileage=balance=fuel=gsm_level_percent=None
+            def update(self,row):
+                self.online=row["status"]==1
+                self.car_state=row["car_state"]
+                self.battery_level=row["synthetic_voltage"]
+        async def projection(activity,car_state):
+            raw={"device_id":12,"status":1,"functions":[],
+                 "car_state":car_state,"synthetic_voltage":13.0}
+            if activity is not None:
+                raw["ts_activity"]=activity
+            client._request=AsyncMock(return_value={"devices":[raw],"shared_devices":[]})
+            with patch.dict(sys.modules,{"starline":SimpleNamespace(StarlineDevice=Device)}):
+                records=await client.refresh()
+            client.publish(records,fresh=client.fresh_paths)
+            self.coordinator._flush(key)
+            return self.state(key)["guard"]
+        first=await projection(base-50,{"arm":False,"ts":base-50})
+        self.assertIs(first["value"],False)
+        self.assertEqual(first["source_packet_at"],datetime.fromtimestamp(base-50,timezone.utc).isoformat())
+        delayed=await projection(base-10,{"arm":True,"ts":base-30})
+        self.assertIs(delayed["value"],True)
+        # Car can expose a conservative observation date; verify the true
+        # packet receipt was after dispatch while the reported source event
+        # was before it, and that Gateway projected the source date intact.
+        entity=self.hass.states.get(f"binary_sensor.rak_car_{key}_guard")
+        self.assertGreater(datetime.fromisoformat(entity.attributes["field_received_at"]),sent)
+        self.assertEqual(delayed["ha_observed_at"],entity.attributes["field_observed_at"])
+        self.assertLess(datetime.fromisoformat(delayed["source_packet_at"]),sent)
+        self.assertIsNone(delayed["vehicle_measured_at"])
+        activity_only=await projection(base-8,{"arm":False})
+        self.assertIs(activity_only["value"],False)
+        self.assertIn("source_packet_at",activity_only)
+        self.assertIsNone(activity_only["source_packet_at"])
+        self.assertIsNone(activity_only["vehicle_measured_at"])
+        fresh=await projection(base-2,{"arm":True,"ts":base-4})
+        self.assertIs(fresh["value"],True)
+        self.assertGreater(datetime.fromisoformat(fresh["source_packet_at"]),sent)
+        self.assertEqual(fresh["source_packet_at"],datetime.fromtimestamp(base-4,timezone.utc).isoformat())
+        self.assertIsNone(fresh["vehicle_measured_at"])
+        exact_without_activity=await projection(None,{"arm":False,"ts":base-1})
+        self.assertIs(exact_without_activity["value"],False)
+        self.assertEqual(exact_without_activity["source_packet_at"],datetime.fromtimestamp(base-1,timezone.utc).isoformat())
+        self.assertIsNone(exact_without_activity["vehicle_measured_at"])
 
     async def test_pandora_location_never_joins_two_known_different_measurements(self):
         client, key = self.external(PandoraClient, "pandora")
@@ -262,16 +351,112 @@ class SourceProjection(IsolatedAsyncioTestCase):
         self.assertEqual([delta["fields"][k]["value"] for k in ("latitude", "longitude")], [None, None])
         state.longitude = 5.0
         state.last_updated["longitude"] = state.last_updated["latitude"]
-        self.assertEqual([r["value"] for r in coordinates()], [52.0, 5.0])
+        coherent = coordinates()
+        self.assertEqual([r["value"] for r in coherent], [52.0, 5.0])
         await self.hass.async_block_till_done()
         delta = await subscription.next()
         self.assertEqual((delta["kind"], delta["sequence"]), ("delta", 2))
         self.assertEqual([delta["fields"][k]["value"] for k in ("latitude", "longitude")], [52.0, 5.0])
+        # One axis changes without a measurement clock while the other
+        # still has a precise source fix. Neither may leak as a map point.
+        state.longitude = 5.5
+        del state.last_updated["longitude"]
+        pair = coordinates()
+        await self.hass.async_block_till_done()
+        ordered_source = hasattr(self.coordinator, "packet_clocks")
+        if ordered_source:
+            # The new source retains the last complete physical fix when
+            # only an unversioned coordinate was rejected. Equal values
+            # alone are insufficient: both clocks must remain unchanged.
+            self.assertEqual(pair, coherent)
+            self.assertEqual((await subscription.next())["kind"], "idle")
+        else:
+            self.assertEqual([r["value"] for r in pair], [None, None])
+            delta = await subscription.next()
+            self.assertEqual([delta["fields"][k]["value"] for k in ("latitude", "longitude")], [None, None])
+        subscription.close()
         state.latitude, state.longitude = 53.0, 6.0
         state.last_updated.clear()
         pair = coordinates()
+        if ordered_source:
+            self.assertEqual(pair, coherent)
+        else:
+            self.assertEqual([r["vehicle_measured_at"] for r in pair], [None, None])
+            self.assertEqual([r["value"] for r in pair], [53.0, 6.0])
+        # A new source session without any known measurements remains usable
+        # on legacy devices which genuinely don't supply a physical clock.
+        client._lost()
+        self.coordinator.handle_disconnect()
+        pair = coordinates()
         self.assertEqual([r["vehicle_measured_at"] for r in pair], [None, None])
         self.assertEqual([r["value"] for r in pair], [53.0, 6.0])
+
+    async def test_pandora_partial_fix_cannot_attach_new_clock_to_retained_coordinate(self):
+        client, key = self.external(PandoraClient, "pandora")
+        stamp = int(time())-60
+        state = SimpleNamespace(is_online=True,latitude=51.0,longitude=4.0,fuel=None,bit_state=None,
+                                last_updated={"latitude":stamp,"longitude":stamp})
+        provider = SimpleNamespace(state=state)
+        def report():
+            self.publish(client,key,pandora_state(provider,None),provider_record=provider)
+            self.coordinator._flush(key)
+            self.state(key)
+            actual = [self.hass.states.get(f"sensor.rak_car_{key}_{axis}") for axis in ("latitude","longitude")]
+            projected=self.telemetry.snapshot("gateway",location=True,display=True)["fields"]
+            return actual,[projected[axis] for axis in ("latitude","longitude")]
+        original, _ = report()
+        state.latitude=52.0
+        state.longitude=5.0
+        state.last_updated={"latitude":stamp+30}
+        actual,pair=report()
+        self.assertEqual(float(actual[0].state),52)
+        self.assertEqual(actual[0].attributes["vehicle_measured_at"],
+                         datetime.fromtimestamp(stamp+30,timezone.utc).isoformat())
+        self.assertEqual([r["value"] for r in pair],[None,None])
+        if hasattr(self.coordinator, "packet_clocks"):
+            # A rejected sibling cannot suppress a valid independent field
+            # or be rebound to that field's more recent measurement.
+            self.assertEqual(float(actual[1].state),4)
+            for clock in ("vehicle_measured_at","field_observed_at"):
+                self.assertEqual(actual[1].attributes[clock],original[1].attributes[clock])
+        state.last_updated["longitude"]=stamp+30
+        actual,pair=report()
+        self.assertEqual([float(item.state) for item in actual],[52,5])
+        self.assertEqual([r["value"] for r in pair],[52,5])
+
+    async def test_native_tecel_packet_clocks_preserve_sensors_and_never_mix_map_fix(self):
+        client = RakCarClient("synthetic@example.invalid", "synthetic",
+                              lambda key, data: self.coordinator.handle_device_update(key, data))
+        client.devices = [{"device_id":42}]
+        client._session_discovered = client.watch_confirmed = True
+        self.bind(client,42)
+        if not hasattr(self.coordinator, "packet_clocks"):
+            self.assertNotEqual(environ.get("RAK_CAR_PACKET_CLOCK_EXPECTED"), "1")
+            self.skipTest("Legacy Car has no native packet-order metadata")
+        base = datetime.now(timezone.utc) - timedelta(seconds=20)
+        def pair(fields, stamp=None):
+            packet={"geo":fields}
+            if stamp is not None:
+                packet["last_device_exchange_time"]=stamp.isoformat()
+            client.handle_event_object([{"device_id":42,"device_state":packet}])
+            self.coordinator._flush(42)
+            self.state(42)
+            projected=self.telemetry.snapshot("gateway",location=True,display=True)["fields"]
+            return [projected[key]["value"] for key in ("latitude","longitude")]
+        self.assertEqual(pair({"lat":51,"lon":4},base),[51,4])
+        self.assertEqual(pair({"lat":52},base+timedelta(seconds=1)),[None,None])
+        self.assertEqual(float(self.hass.states.get("sensor.rak_car_42_latitude").state),52)
+        self.assertEqual(float(self.hass.states.get("sensor.rak_car_42_longitude").state),4)
+        self.assertEqual(pair({"lon":5},base+timedelta(seconds=1)),[52,5])
+        self.assertIsNone(self.hass.states.get("sensor.rak_car_42_latitude").attributes["vehicle_measured_at"])
+        await client._disconnect()
+        self.coordinator.handle_disconnect()
+        client.devices=[{"device_id":42}]
+        client._session_discovered=client.watch_confirmed=True
+        self.assertEqual(pair({"lat":53,"lon":6}),[53,6])
+        self.assertEqual(pair({"lat":54}),[None,None])
+        self.assertEqual(pair({"lon":7}),[None,None])
+        self.assertEqual(pair({"lat":55,"lon":8}),[55,8])
 
     async def test_pandora_wire_never_treats_minutes_as_seconds(self):
         client, key = self.external(PandoraClient, "pandora")

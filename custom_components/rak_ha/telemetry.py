@@ -244,9 +244,9 @@ def source_observed_at(state, *, at=None):
         return None
 
 
-def source_measured_at(state, observed):
-    """Accept only a separate, timezone-aware provider field timestamp."""
-    raw = state.attributes.get("vehicle_measured_at")
+def _source_field_timestamp(state, observed, attribute):
+    """Validate a source timestamp against its own field receipt."""
+    raw = state.attributes.get(attribute)
     if observed is None or not isinstance(raw, str) or not 0 < len(raw) <= 64:
         return None
     try:
@@ -256,6 +256,43 @@ def source_measured_at(state, observed):
         return measured.astimezone(timezone.utc).isoformat()
     except (ValueError, TypeError, OverflowError):
         return None
+
+
+def source_measured_at(state, observed):
+    """Accept only a separate, timezone-aware provider measurement timestamp."""
+    return _source_field_timestamp(state, observed, "vehicle_measured_at")
+
+
+def _coherent_native_coordinates(states, now):
+    """One point, not two independently retained coordinates.
+
+    Older source adapters expose neither clock and keep the existing legacy
+    contract. Once either coordinate declares a physical-fix or packet-order
+    instant, both must declare the same independently validated instant. Packet
+    order is only used for pairing; it is not exposed as a vehicle measurement.
+    """
+    rows = (states.get("latitude"), states.get("longitude"))
+    if any(row is None for row in rows):
+        return False
+    observed = [source_observed_at(row, at=now) for row in rows]
+    for attribute in ("vehicle_measured_at", "source_packet_at"):
+        if all(row.attributes.get(attribute) is None for row in rows):
+            continue
+        stamps = [_source_field_timestamp(row, receipt, attribute)
+                  for row, receipt in zip(rows, observed)]
+        if stamps[0] is None or stamps[0] != stamps[1]:
+            return False
+    # In the native packet-aware contract, unstamped events still carry an
+    # exact local receipt. Two unrelated events are not one coordinate fix.
+    # A validated matching physical fix is stronger than local receipt time.
+    if all(row.attributes.get(attribute) is None for row in rows
+           for attribute in ("source_packet_at", "vehicle_measured_at")):
+        if any(row.attributes.get("field_received_at") is not None for row in rows):
+            receipts = [_source_field_timestamp(row, min(now, row.last_updated), "field_received_at")
+                        for row in rows]
+            if receipts[0] is None or receipts[0] != receipts[1]:
+                return False
+    return True
 
 
 def source_observation_usable(state, *, at=None):
@@ -340,6 +377,12 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     result["value"] = value
     if field_observation and display and not historical:
         result["vehicle_measured_at"] = source_measured_at(state, observed)
+        # Native packet order is optional, separate from the local observation
+        # and a physical measurement. Explicit null/malformed is not the same
+        # as an older source that never offered this clock. No permissions or
+        # command/physical success are inferred here.
+        if "source_packet_at" in state.attributes:
+            result["source_packet_at"] = _source_field_timestamp(state, observed, "source_packet_at")
     # The source may merge stale fields or map absent binary values to off.
     result["quality"] = ("stale" if field.observation_only and state.attributes.get("last_known") is True
                          else "unverified")
@@ -513,7 +556,8 @@ class Telemetry:
             if key in {"engine_running", "fuel_percent"} and (source_domain(entry.data) != PRIMARY_SOURCE_DOMAIN or entity_id is None):
                 continue  # preserve the legacy wire shape for sources without this field
             state = self.hass.states.get(entity_id) if entity_id else None
-            if key in ("remote_start_phase", "remote_start_session", "remote_start_readiness", "remote_start_reason"):
+            if key in ("remote_start_phase", "remote_start_session", "remote_start_readiness", "remote_start_reason",
+                       "latitude", "longitude"):
                 states[key] = state
             result[key] = project(state, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
         if "remote_start_phase" in result:
@@ -546,12 +590,12 @@ class Telemetry:
                         result[key] = project(None, fields[key])
         if location:
             pair = (result["latitude"], result["longitude"])
-            # Source SDKs may merge independent partial fixes. Two explicit
-            # different measurement instants do not describe one map point.
-            # Do not compare HA receipt times: legacy sources and sequential
-            # publication of one real fix need not share them.
-            measured = {row["vehicle_measured_at"] for row in pair} - {None}
-            if len(measured) > 1 or any(row["value"] is None for row in pair):
+            # Do not compare HA receipt times: sequential publication of one
+            # real fix need not share them. Instead validate source clocks of
+            # the full coordinate pair, including mixed or malformed clocks.
+            native_mismatch = (source_domain(entry.data) == PRIMARY_SOURCE_DOMAIN
+                               and not _coherent_native_coordinates(states, datetime.now(timezone.utc)))
+            if native_mismatch or any(row["value"] is None for row in pair):
                 for row in pair:
                     row["value"] = None
                     if row["quality"] == "unverified":

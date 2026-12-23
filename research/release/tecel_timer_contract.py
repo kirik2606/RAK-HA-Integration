@@ -39,6 +39,8 @@ async def run():
             calls.append(frame)
             asyncio.get_running_loop().call_soon(asyncio.create_task,client._handle_record(
                 {"type":3,"invocationId":frame["invocationId"],"result":{"success":True}}))
+        async def close(self):
+            pass  # The fixture has no real socket.
     with tempfile.TemporaryDirectory() as temp, patch.object(car,"datetime",Clock), patch.object(
             car,"time",SimpleNamespace(monotonic=lambda:mono,time=time.time)):
         hass=HomeAssistant(temp)
@@ -106,7 +108,9 @@ async def run():
         assert len(calls)==1
         client.handle_event_object([{"device_id":42,"device_state":{"autolaunch":"EnabledNormalStop"}}])
         assert not fixture.inspection.check(fixture.session,action)["available"]
-        if client._command_refresh_task: client._command_refresh_task.cancel()
+        # Let both legacy and modern adapters clear their own pending
+        # refresh tasks/handles. No dependency on retired internal fields.
+        await client._disconnect()
         co.handle_disconnect()
         fixture.doCleanups()
         await hass.async_stop()
