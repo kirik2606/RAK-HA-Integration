@@ -3,10 +3,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from time import monotonic
 from typing import NamedTuple
 
-from . import active_binding
+from . import active_binding, SECURITY_RUNTIME
 from .const import (CONF_DEVICE_ID, CONF_SOURCE_ENTRY, CONF_SOURCE_ID,
                     PRIMARY_SOURCE_DOMAIN, source_domain)
-from .sessions import SessionError
+from .sessions import ConnectionSession, SessionError
 
 FOLLOW_UP_INTERVAL = 10
 _STATUSES = frozenset({"accepted", "reused", "deferred", "unavailable"})
@@ -25,14 +25,17 @@ class _Target(NamedTuple):
 class VehicleRefresh:
     """Shared across all HTTPS sessions; source owns account cadence and I/O."""
 
-    def __init__(self, hass, *, clock=monotonic):
+    def __init__(self, hass, *, clock=monotonic, running=lambda: True):
         self.hass = hass
         self.clock = clock
+        self.running = running
         self.admitting = set()
         self.next_attempt = {}
 
     def _target(self, session, *, check_support=True):
-        entry_id = session.authorized_entry("vehicle.read")
+        return self._target_entry(session.authorized_entry("vehicle.read"), check_support=check_support)
+
+    def _target_entry(self, entry_id, *, check_support):
         if not active_binding(self.hass, entry_id):
             return None
         entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -84,10 +87,17 @@ class VehicleRefresh:
         self.admitting.add(key)
         self.next_attempt[key] = now + FOLLOW_UP_INTERVAL
 
+        read_check = session.admitted_vehicle_read() if isinstance(session, ConnectionSession) else None
+
         def authorize():
             try:
                 # The Car task calls this synchronously before cloud I/O,
                 # possibly after the initiating request has already returned.
+                if not self.running():
+                    return False
+                if read_check is not None:
+                    return (self.hass.data.get(SECURITY_RUNTIME) is session.store and read_check()
+                            and self._target_entry(target.entry_id, check_support=False) == target)
                 return self._target(session, check_support=False) == target
             except SessionError:
                 return False

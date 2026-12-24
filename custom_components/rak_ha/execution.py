@@ -230,6 +230,10 @@ def reserve_other(data, scope, now, zone, *, scenario_id, action, trigger=None):
 
 
 class ExecutionLedger:
+    # While an atomic store write is pending, no old data is authoritative.
+    # This marker distinguishes retryable contention from failed durability.
+    writing = False
+
     def __init__(self, hass):
         self.hass = hass
         self.store = Store(hass, VERSION, KEY, private=True, atomic_writes=True)
@@ -272,9 +276,18 @@ class ExecutionLedger:
             raise ExecutionError("Private store write requires recovery") from None
 
     async def _commit(self, data):
+        self.writing = True
         self._data = None
-        await self._save(data)
-        self._data = deepcopy(data)
+        try:
+            await self._save(data)
+            self._data = deepcopy(data)
+        finally:
+            self.writing = False
+
+    async def async_wait_for_commit(self):
+        if self.writing:
+            async with self.lock:
+                pass  # The caller must re-evaluate durable state and its own authority.
 
     async def async_reserve_auto_start(self, scope, *, now=None, scenario_id=None, trigger=None):
         """Trusted internal caller only; never grants permission to execute."""

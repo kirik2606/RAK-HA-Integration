@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from .const import (PRIMARY_SOURCE_DOMAIN, CONF_DEVICE_ID, CONF_SOURCE_ENTRY,
                     CONF_SOURCE_ID, source_domain)
-from .telemetry import (ALL_FIELDS, AUTOSTART_RESERVED_FIELDS, Field,
+from .telemetry import (AGGREGATE_FIELDS, ALL_FIELDS, AUTOSTART_RESERVED_FIELDS, Field,
                         project, resolve_entity, normalized_number)
 
 VERSION = 1
@@ -33,7 +33,7 @@ KINDS = {"text", "number", "nonnegative", "percent"}
 
 def permitted_name(key, path):
     return (isinstance(key, str) and KEY.fullmatch(key) is not None
-            and key not in ALL_FIELDS and key not in AUTOSTART_RESERVED_FIELDS
+            and key not in ALL_FIELDS and key not in AUTOSTART_RESERVED_FIELDS and key not in AGGREGATE_FIELDS
             and isinstance(path, str) and PATH.fullmatch(path) is not None
             and not PRIVATE.intersection(re.split(r"[_.]+", (key + "." + path).lower())))
 

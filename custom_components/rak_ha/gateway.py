@@ -58,7 +58,7 @@ class RestGateway(HomeAssistantView):
     def __init__(self, hass, *, port_key=None):
         self.hass = hass
         self.connection_log = ConnectionLog()
-        self.vehicle_refresh = VehicleRefresh(hass)
+        self.vehicle_refresh = VehicleRefresh(hass, running=lambda: self.running)
         self.listener = LocalHttps(hass, self.local_post, **({'port_key': port_key} if port_key else {}))
         self.sessions = {}
         self.starts = deque()
@@ -99,6 +99,13 @@ class RestGateway(HomeAssistantView):
                     and monotonic() < session.deadline
                     and not session.protocol.closed)
 
+    def waiting_for_store(self, session):
+        """Keep transport only. Authorization/data are unusable until durable."""
+        store = self.hass.data.get(SECURITY_RUNTIME)
+        return bool(self.running and store is session.store and getattr(store, "writing", False) is True
+                    and self.hass.data.get(DOMAIN) and monotonic() < session.deadline
+                    and not session.protocol.closed)
+
     def drop(self, token):
         session = self.sessions.pop(token, None)
         if session is not None:
@@ -106,7 +113,7 @@ class RestGateway(HomeAssistantView):
 
     def prune(self):
         for token, session in list(self.sessions.items()):
-            if not session.lock.locked() and not self.live(session):
+            if not session.lock.locked() and not self.live(session) and not self.waiting_for_store(session):
                 self.drop(token)
         now = monotonic()
         while self.starts and self.starts[0][0] <= now - START_WINDOW:
@@ -206,6 +213,9 @@ class RestGateway(HomeAssistantView):
         if len(request.headers.getall(SESSION_HEADER, [])) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return self.response(403)
         session = self.sessions.get(token)
+        if (session is not None and session.peer == peer and session.route == route
+                and self.waiting_for_store(session)):
+            return self.response(503)
         if session is None or session.peer != peer or session.route != route or not self.live(session):
             record("session", "denied_403")
             return self.response(403)
@@ -241,5 +251,6 @@ class RestGateway(HomeAssistantView):
                 # A mutation may already have run. The client must not retry.
                 return self.response(503)
             finally:
-                if not self.live(session) or session.count >= MAX_REQUESTS:
+                if (not self.live(session) and not self.waiting_for_store(session)
+                        or session.count >= MAX_REQUESTS):
                     self.drop(token)

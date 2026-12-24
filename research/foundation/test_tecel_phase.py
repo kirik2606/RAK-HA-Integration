@@ -166,6 +166,53 @@ class TecelPhaseGateway(IsolatedAsyncioTestCase):
         self.binding["source_domain"] = "prizrak"
         self.assertNotIn("remote_start_phase", self._fields())
 
+    def test_zont_independent_future_deadline_and_native_stop_after_quiet_phase(self):
+        self.client.provider="zont"
+        self._entry("sensor.until","remote_start_until")
+        deadline=(self.now+timedelta(minutes=4)).isoformat()
+        self.states["sensor.until"]=self._state(deadline)
+        self._phase("on","on",age=121)
+        self.client.command_available=lambda device,command: device==42 and command=="AutolaunchOff"
+        fields=self._fields()
+        self.assertEqual(fields["remote_start_until"]["value"], deadline)
+        self.assertIsNone(fields["remote_start_phase"]["value"])
+        self.assertTrue(self.inspection.check(self.session,"stop")["available"])
+        self.assertFalse(self.inspection.check(self.session,"start")["available"])
+        self.client.command_available=lambda *args:False
+        self.assertFalse(self.inspection.check(self.session,"stop")["available"])
+        # Independent display information never authorizes a command.
+        self.assertEqual(self._fields()["remote_start_until"]["value"],deadline)
+        self._phase("on","on")
+        self.client.supports_command = lambda *args: False
+        self.assertFalse(self.inspection.check(self.session,"stop")["available"])
+        # A momentary native I/O lock is not a permanent capability denial.
+        self.client.supports_command = lambda *args: True
+        self.assertTrue(self.inspection.check(self.session,"stop")["available"])
+        self._phase("off","off")
+        self.assertIsNone(self._fields()["remote_start_until"]["value"])
+        self.assertFalse(self.inspection.check(self.session,"stop")["available"])
+
+    async def test_starline_long_ack_is_not_cancelled_at_ten_seconds(self):
+        import asyncio
+        # Scale the clock, not the result: the existing 10s timeout cuts this
+        # reply off, a budget that covers StarLine's 15s loop accepts it once.
+        from unittest.mock import patch
+        native_timeout=asyncio.timeout
+        budgets=[]
+        def scaled(seconds):
+            budgets.append(seconds)
+            return native_timeout(seconds/100)
+        self.client.provider="starline"
+        async def delayed(*_,**kwargs):
+            await asyncio.sleep(0.13)
+        self.hass.services.async_call.side_effect=delayed
+        offer=self.inspection.prepare(self.session,"stop")["offer_id"]
+        with patch("custom_components.rak_ha.commands.asyncio.timeout",side_effect=scaled):
+            result=await self.inspection.execute(self.session,offer)
+        self.assertEqual(result["status"],"sent")
+        self.assertTrue(15 < max(budgets) < 30)
+        self.hass.services.async_call.assert_awaited_once()
+
     def test_exact_zont_phase_and_readiness_restrict_existing_button(self):
         self.client.provider = "zont"
         self._entry("sensor.readiness", "remote_start_readiness")

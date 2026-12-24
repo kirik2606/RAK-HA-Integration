@@ -42,6 +42,96 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s.permits("command.start"))
         self.assertFalse(s.permits("unknown"))
 
+    async def test_admitted_refresh_survives_only_its_original_principal_and_binding(self):
+        from custom_components.rak_ha.refresh import VehicleRefresh
+        from custom_components.rak_ha.vehicles import Binding
+        from custom_components.rak_ha import SECURITY_RUNTIME
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        s=self.session()
+        self.login(s)
+        calls=[]
+        async def send(device, authorize):
+            calls.append((device,authorize))
+            return "accepted"
+        coord=SimpleNamespace(catalog=[{"device_id":42}], async_request_vehicle_refresh=send,
+                              vehicle_refresh_supported=lambda device:device==42)
+        entry=SimpleNamespace(data=Binding("device","source","42","rak_car").as_data())
+        hass=SimpleNamespace(data={"rak_car":{"source":coord},SECURITY_RUNTIME:self.store},
+                             config_entries=SimpleNamespace(async_get_entry=lambda _:entry))
+        with patch("custom_components.rak_ha.refresh.active_binding", return_value=True):
+            reader=VehicleRefresh(hass)
+            self.assertEqual(await reader.request(s),"accepted")
+            check=calls[0][1]
+            self.assertTrue(check())
+            s.close()
+            self.assertTrue(check())  # committed read, not a transferable session
+            self.assertFalse(s.permits("vehicle.read"))
+            self.assertEqual([device for device,_ in calls],[42])
+            hass.data["rak_car"]["source"]=SimpleNamespace(**vars(coord))
+            self.assertFalse(check())
+            hass.data["rak_car"]["source"]=coord
+            await self.store.async_change_permissions(self.client,"car-a",[])
+            self.assertFalse(check())
+            await self.store.async_change_permissions(self.client,"car-a",["vehicle.read"])
+            self.assertFalse(check())
+
+    async def test_detached_read_fails_on_rebind_revoke_and_original_auth_deadline(self):
+        generation = object()
+        s = ConnectionSession(self.store, lambda entry: entry == "car-a", lambda: self.now,
+                              generation=lambda entry: generation)
+        self.login(s)
+        read = s.admitted_vehicle_read()
+        s.close()
+        self.assertTrue(read())
+        generation = object()  # unload -> reload, even under the same entity IDs
+        self.assertFalse(read())
+        s = self.session()
+        self.login(s)
+        self.now += 899
+        nearly_expired = s.admitted_vehicle_read()
+        self.now += 1
+        self.assertFalse(nearly_expired())  # admission cannot reset the original TTL
+        self.login(s)
+        after_revoke = s.admitted_vehicle_read()
+        await self.store.async_revoke(self.client, "car-a")
+        self.assertFalse(after_revoke())
+
+    async def test_authorized_phone_survives_another_registration_write(self):
+        from custom_components.rak_ha.gateway import RestGateway, ApiSession
+        from custom_components.rak_ha import SECURITY_RUNTIME
+        from custom_components.rak_ha.const import DOMAIN
+        from types import SimpleNamespace
+        from time import monotonic
+        s = self.session()
+        self.login(s)
+        hass = SimpleNamespace(data={SECURITY_RUNTIME:self.store, DOMAIN:{"car-a":{}}})
+        from unittest.mock import patch
+        with patch("custom_components.rak_ha.gateway.LocalHttps"):
+            gateway = RestGateway(hass)
+        gateway.running = True
+        proto = SimpleNamespace(closed=False,session=s,close=s.close)
+        api = ApiSession(proto,"peer","local",self.store,self.store.identity(),monotonic()+900)
+        gateway.sessions["test-token"] = api
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def delay(data):
+            entered.set()
+            await release.wait()
+        self.store._save.side_effect=delay
+        pem = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+        task=asyncio.create_task(self.store.async_register("car-b",pem,["vehicle.read"]))
+        await asyncio.wait_for(entered.wait(), 2)
+        try:
+            gateway.prune()
+            self.assertIn("test-token",gateway.sessions)
+            self.assertFalse(s.permits("vehicle.read"))
+        finally:
+            release.set()
+            await task
+        self.assertTrue(gateway.live(api))
+        self.assertTrue(s.permits("vehicle.read"))
+
     async def test_revocation(self):
         s = self.session()
         self.login(s)

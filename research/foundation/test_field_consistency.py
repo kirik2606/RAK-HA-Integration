@@ -70,6 +70,103 @@ class BoundConsistency(IsolatedAsyncioTestCase):
         self.addCleanup(sub.close)
         return sub
 
+    async def test_ha_display_converts_units_without_expanding_automatic_policy(self):
+        for suffix,unit,raw,converted in (("speed","m/s","2.5",9),("battery_voltage","mV","13800",13.8),
+                                          ("temperature","K","293.15",20)):
+            with self.subTest(suffix=suffix):
+                state=self.state(suffix, raw, unit=unit)
+                row=project(state,FIELDS[suffix],source="rak_car",display=True)
+                self.assertEqual(row["quality"],"unverified")
+                self.assertAlmostEqual(row["value"],converted)
+                self.assertEqual(project(state,FIELDS[suffix],source="rak_car")["quality"],"invalid")
+        for raw,unit in (("nan","mV"),("-2","mV"),("230","W")):
+            state=self.state("battery_voltage",raw,unit=unit)
+            self.assertEqual(project(state,FIELDS["battery_voltage"],source="rak_car",display=True)["quality"],"invalid")
+
+        wrong = self.state("battery_voltage", "12000", unit="mV")
+        wrong.attributes["device_class"] = "duration"
+        self.assertEqual(project(wrong, FIELDS["battery_voltage"], source="rak_car", display=True)["quality"], "invalid")
+        wrong.attributes["device_class"] = "voltage"
+        self.assertEqual(project(wrong, FIELDS["battery_voltage"], source="rak_car", display=True)["value"], 12)
+
+    async def test_lock_projection_exposes_only_known_native_source(self):
+        state=self.state("central_lock","off",domain="binary_sensor")
+        for origin,assumed in (("derived_from_guard",True),("provider",False)):
+            state.attributes.update(state_source=origin,assumed_state=assumed)
+            row=project(state,FIELDS["central_lock"],source="rak_car",display=True)
+            self.assertEqual((row.get("state_source"),row.get("assumed_state")), (origin,assumed))
+            self.assertNotIn("state_source",project(state,FIELDS["central_lock"],source="rak_car"))
+        state.attributes.update(state_source="untrusted extra",assumed_state=False)
+        self.assertNotIn("state_source",project(state,FIELDS["central_lock"],source="rak_car",display=True))
+
+    async def test_derived_lock_is_not_independent_for_automatic_stop(self):
+        from custom_components.rak_ha.commands import automatic_source_reason
+        self.state("speed", "0", unit="km/h")
+        self.state("rpm", "1100", unit="RPM")
+        self.state("ignition", "on", domain="binary_sensor")
+        self.state("connection", "on", domain="binary_sensor")
+        self.state("guard", "on", domain="binary_sensor")
+        lock = self.state("central_lock", "off", domain="binary_sensor")
+        for attrs, expected in (({}, None), ({"state_source":"provider","assumed_state":False}, None),
+                                ({"state_source":"derived_from_guard","assumed_state":True}, "vehicle_not_locked")):
+            lock.attributes.update(attrs)
+            snapshot = self.telemetry.snapshot("gateway")
+            self.assertEqual(automatic_source_reason(snapshot, "stop"), expected)
+
+    async def test_bound_native_aggregate_read_only_fields(self):
+        self.client.provider="zont"
+        self.state("doors","on",domain="binary_sensor")
+        self.state("siren","off",domain="binary_sensor")
+        rows=self.telemetry.snapshot("gateway",display=True)["fields"]
+        self.assertEqual((rows.get("doors",{}).get("value"),rows.get("siren",{}).get("value")),(True,False))
+        self.assertIsNone(rows["driver_door"]["value"])
+        self.assertNotIn("doors",self.telemetry.snapshot("gateway")["fields"])
+        self.client.provider="starline"
+        self.assertNotIn("siren", self.telemetry.snapshot("gateway",display=True)["fields"])
+        self.rows["binary_sensor.doors"].device_id="other"
+        self.assertNotIn("doors",self.telemetry.snapshot("gateway",display=True)["fields"])
+
+    async def test_event_and_wait_during_ordinary_security_commit_do_not_close_subscription(self):
+        import asyncio
+        # The production session denies permissions while the security store has
+        # no durable snapshot. A dirty bit is not user data; deliver nothing
+        # until the same principal is authorized again.
+        store = SimpleNamespace(writing=False)
+        self.session.store = store
+        self.state("battery_voltage", "12", unit="V")
+        sub = self.subscription()
+        self.session.authorization_write_pending = lambda: store.writing
+        store.writing = True
+        self.permitted.remove("vehicle.read")
+        self.state("battery_voltage", "13", unit="V")
+        sub._changed(None)
+        waiting = asyncio.create_task(sub.next())
+        await asyncio.sleep(.01)
+        self.assertFalse(sub.closed)
+        self.assertFalse(waiting.done())
+        self.permitted.add("vehicle.read")
+        store.writing = False
+        result = await waiting
+        self.assertEqual(result["fields"]["battery_voltage"]["value"], 13)
+        self.assertFalse(sub.closed)
+
+    async def test_normalized_rows_never_manufacture_command_measurement(self):
+        self.state("remote_start", "on", domain="binary_sensor")
+        self.state("remote_start_phase", "on")
+        self.state("engine_running", "on", domain="binary_sensor")
+        keys = {"binary_sensor.remote_start": "remote_start_session",
+                "sensor.remote_start_phase": "remote_start_phase",
+                "binary_sensor.engine_running": "engine_running"}
+        for entity in keys:
+            self.states[entity].attributes["source_packet_at"] = self.measured.isoformat()
+        fields = self.telemetry.snapshot("gateway", display=True)["fields"]
+        for key in keys.values():
+            self.assertEqual(fields[key]["source_packet_at"], self.measured.isoformat())
+            self.assertEqual(fields[key]["ha_observed_at"], self.received.isoformat())
+            self.assertIsNone(fields[key]["vehicle_measured_at"])
+        self.states["binary_sensor.engine_running"].attributes["source_packet_at"] = None
+        self.assertIsNone(self.telemetry.snapshot("gateway", display=True)["fields"]["engine_running"]["source_packet_at"])
+
     async def test_native_location_rejects_mixed_known_and_unknown_fix_coordinates(self):
         expected = [55, 37]
         self.assertEqual([r["value"] for r in self.coords(None, None)], expected)

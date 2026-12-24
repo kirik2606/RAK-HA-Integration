@@ -300,6 +300,9 @@ class Protocol:
             elif op == "command.prepare":
                 if self.command_inspection is None:
                     raise TelemetryUnavailable
+                wait = getattr(self.command_inspection, "wait_for_ledger", None)
+                if callable(wait):
+                    await wait(self.session, request["action"])
                 if request.get("authorization_basis") == NATIVE_CACHED_AUTOSTART:
                     result = self.command_inspection.prepare(self.session, request["action"], native_cached=True)
                 elif request.get("authorization_basis") == NATIVE_MANUAL_TECEL_START:

@@ -111,9 +111,16 @@ class ConnectionSession:
         self._client, self._entry = attempt.client_id, entry
         self._deadline = self.clock() + SESSION_TTL
 
+    def authorization_write_pending(self):
+        return (not self._closed and self._client is not None
+                and getattr(self.store, "writing", False) is True and self.clock() < self._deadline
+                and self.binding_valid(self._entry) and self.generation(self._entry) is self._generation)
+
     def _active(self):
         if self._closed or self._client is None:
             return False
+        if self.authorization_write_pending():
+            return False  # keep authentication, never old grants, during an atomic save
         if (self.clock() >= self._deadline
                 or not self.store.ready or not self.binding_valid(self._entry)
                 or self.generation(self._entry) is not self._generation
@@ -134,6 +141,22 @@ class ConnectionSession:
         if not self.permits(permission):
             raise SessionError("Permission denied")
         return self._entry
+
+    def admitted_vehicle_read(self):
+        """Read-only predicate for ONE already submitted bounded vehicle refresh.
+
+        A transport close does not revoke a grant. This predicate cannot mint
+        credentials, authorize other operations, or extend the original TTL.
+        """
+        entry = self.authorized_entry("vehicle.read")
+        client, generation, store = self._client, self._generation, self.store
+        epoch = store.read_epoch(client)
+        deadline = min(self._deadline, self.clock() + 90)
+        def allowed():
+            return (self.clock() < deadline and store.ready and self.binding_valid(entry)
+                    and self.generation(entry) is generation and store.permits(client, entry, "vehicle.read")
+                    and store.read_epoch(client) is epoch)
+        return allowed
 
     def capabilities(self):
         """Report current scoped permissions, without returning HA identifiers."""

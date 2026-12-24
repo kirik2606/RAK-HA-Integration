@@ -1,9 +1,9 @@
 # Совместимость и ограничения
 
-Через Home Assistant обновляйте в порядке: [RAK Car 2.0.11](https://github.com/kirik2606/RAK-Car-Integration/releases/tag/v2.0.11), если это ваш источник → [RAK HA Integration 2.0.13](https://github.com/kirik2606/RAK-HA-Integration/releases/tag/v2.0.13) → [Android 5.4.18](https://github.com/kirik2606/RAK-HA/releases/tag/v5.4.18). Для прямого подключения или SMS интеграции Home Assistant не нужны.
+Через Home Assistant обновляйте в порядке: [RAK Car Integration](https://github.com/kirik2606/RAK-Car-Integration/releases/latest), если это ваш источник → [RAK HA Integration](https://github.com/kirik2606/RAK-HA-Integration/releases/latest) → [RAK HA для Android](https://github.com/kirik2606/RAK-HA/releases/latest). Для прямого подключения или SMS интеграции Home Assistant не нужны.
 
 Home Assistant: минимальная версия, объявленная в `hacs.json`, — 2026.12.0. Прохождение проверок в CI не является проверкой на каждой машине, модели телефона или версии HA. Наличие телеметрии в HA не означает, что телефон имеет к ней доступ.
 
 Шлюз связывает Android с уже настроенным автомобильным источником. Основной путь — `rak_car`; сохранённый путь Prizrak Monitoring не переключается автоматически. Локальное сопряжение использует HTTPS API v2 и одноразовый QR v2. Администратор HA выбирает автомобиль и управляет правами этого телефона, включая право получать местоположение. Команды и поля не эмулируются, если их не предоставляет источник. Связь со шлюзом не гарантирует, что автомобиль сейчас на связи.
 
-[Что проверялось для 2.0.13](RELEASE_2.0.13.md) · [Исторические схемы и ограничения](COMPATIBILITY-ARCHIVE.md).
+[Особенности выпуска 2.0.15](RELEASE_2.0.15.md) · [Исторические схемы и ограничения](COMPATIBILITY-ARCHIVE.md).

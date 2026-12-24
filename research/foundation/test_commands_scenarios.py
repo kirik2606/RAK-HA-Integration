@@ -77,6 +77,31 @@ class Commands(IsolatedAsyncioTestCase):
             await self.executor.execute("owner", key)
         self.sender.assert_awaited_once()
 
+    async def test_disjoint_prepared_command_during_ledger_commit(self):
+        # The second vehicle already had its own offer. An in-progress write
+        # is not permission to send; B can wait for durable storage and recheck.
+        other = vehicle_scope("other")
+        first = self.offer()
+        second = self.executor.offer("owner", other, "start")
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def hold_first(_):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+        self.ledger._save.side_effect = hold_first
+        a = asyncio.create_task(self.executor.execute("owner", first))
+        await entered.wait()
+        b = asyncio.create_task(self.executor.execute("owner", second))
+        try:
+            await asyncio.sleep(0)
+            self.sender.assert_not_awaited()
+        finally:
+            release.set()
+        result = await asyncio.gather(a,b,return_exceptions=True)
+        self.assertEqual([r.get("status") if isinstance(r,dict) else type(r).__name__
+                          for r in result], ["sent","sent"])
+        self.assertEqual(self.sender.await_count, 2)
+
     async def test_parallel_no_queue(self):
         first, second = self.offer(), self.offer()
         entered, release = asyncio.Event(), asyncio.Event()

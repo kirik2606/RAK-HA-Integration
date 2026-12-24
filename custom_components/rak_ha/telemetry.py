@@ -146,6 +146,22 @@ def exact_phase_source(hass, binding):
     return (client, devices[0]) if len(devices) == 1 else None
 
 
+def exact_native_provider(hass, binding):
+    """Native provider of one exact, typed catalog match; no guessed bindings."""
+    if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
+        return None
+    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
+    matches = [row for row in (getattr(coordinator, "catalog", None) or ())
+               if isinstance(row, Mapping) and type(row.get("device_id")) in (str, int)
+               and str(row["device_id"]) == binding[CONF_SOURCE_ID]]
+    return phase_provider(getattr(coordinator, "client", None)) if len(matches) == 1 else None
+
+
+# A native aggregate is not an individual door, an alarm state or an action.
+AGGREGATE_FIELDS = {key: Field("binary_sensor", key) for key in ("doors", "siren")}
+AGGREGATE_PROVIDERS = {"doors": {"zont", "starline"}, "siren": {"zont"}}
+
+
 def display_fields(hass, binding):
     """Select read-only extensions by exact source registration, not current values."""
     if source_domain(binding) != PRIMARY_SOURCE_DOMAIN:
@@ -159,11 +175,11 @@ def display_fields(hass, binding):
     if ("remote_start_session" in fields and exact_phase_source(hass, binding) is not None
             and _registered_entity(registry, binding, phase) is not None):
         fields["remote_start_phase"] = phase
-    coordinator = hass.data.get(PRIMARY_SOURCE_DOMAIN, {}).get(binding[CONF_SOURCE_ENTRY])
-    client = getattr(coordinator, "client", None)
-    if (getattr(client, "provider", None) == "starline"
-            and sum(isinstance(device, Mapping) and str(device.get("device_id")) == binding[CONF_SOURCE_ID]
-                    for device in (getattr(coordinator, "catalog", None) or ())) == 1):
+    provider = exact_native_provider(hass, binding)
+    for key, field in AGGREGATE_FIELDS.items():
+        if provider in AGGREGATE_PROVIDERS[key] and resolve_entity(hass, binding, field):
+            fields[key] = field
+    if provider == "starline":
         # Also keep the placeholder on older Car versions without an entity.
         fields["remote_start"] = LEGACY_STARLINE_AUTOSTART
     return fields
@@ -195,12 +211,18 @@ def resolve_entity(hass, binding, field):
     return registered[0]
 
 
-def normalized_number(raw, actual_unit, field):
+def normalized_number(raw, actual_unit, field, *, display_units=False):
     if not isinstance(raw, str) or len(raw) > 64:
         raise ValueError
     number = float(raw)
     if actual_unit != field.unit:
-        if (actual_unit, field.unit) == ("°F", "°C"):
+        if display_units and (actual_unit, field.unit) == ("mV", "V"):
+            number /= 1000
+        elif display_units and (actual_unit, field.unit) == ("m/s", "km/h"):
+            number *= 3.6
+        elif display_units and (actual_unit, field.unit) == ("K", "°C") and number >= 0:
+            number -= 273.15
+        elif (actual_unit, field.unit) == ("°F", "°C"):
             number = (number - 32) * 5 / 9
         elif (actual_unit, field.unit) in (("mph", "km/h"), ("mi", "km")):
             number *= 1.609344
@@ -366,7 +388,14 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
                     and ALL_FIELDS.get(field.suffix) == field
                     and field.suffix in DISPLAY_UNIT_FALLBACK):
                 actual_unit = DISPLAY_UNIT_FALLBACK[field.suffix]
-            value = normalized_number(raw, actual_unit, field)
+            # HA may omit the optional class on legacy entities. Never read a
+            # foreign magnitude as this field when the class is explicitly given.
+            display_class = {("mV", "V"): "voltage", ("m/s", "km/h"): "speed",
+                             ("K", "°C"): "temperature"}.get((actual_unit, field.unit))
+            if display_class and state.attributes.get("device_class") not in (None, display_class):
+                raise ValueError
+            value = normalized_number(raw, actual_unit, field, display_units=(
+                display and ALL_FIELDS.get(field.suffix) == field))
             if field.kind == "integer":
                 if not value.is_integer():
                     raise ValueError
@@ -375,6 +404,17 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
         result["quality"] = "invalid"
         return result
     result["value"] = value
+    if field_observation and field == BINARY["central_lock"] and not historical:
+        origin = state.attributes.get("state_source")
+        assumed = state.attributes.get("assumed_state")
+        if origin == "derived_from_guard" or assumed is True:
+            # One guard signal must not count twice in an automatic Stop.
+            # Keep its useful value for other read/condition projections.
+            result["assumed_state"] = True
+            if display and origin == "derived_from_guard":
+                result["state_source"] = origin
+        elif display and origin == "provider" and assumed is False:
+            result.update(state_source="provider", assumed_state=False)
     if field_observation and display and not historical:
         result["vehicle_measured_at"] = source_measured_at(state, observed)
         # Native packet order is optional, separate from the local observation
@@ -488,7 +528,18 @@ def phase_command(hass, binding, action, *, tecel_adapter=False):
     mode_state = _autostart_state(hass, binding, "remote_start_session")
     phase, last_off = _phase_pair(phase_state, mode_state, now)
     if action == "stop":
-        return phase == "on"
+        if phase == "on":
+            # A native HA button may still show its previous availability. With
+            # fresh ON, veto explicitly removed capability, not a transient lock
+            # or an unrelated field's age. Old source contracts remain intact.
+            supports = getattr(target[0], "supports_command", None)
+            return tecel or not callable(supports) or supports(target[1], "AutolaunchOff") is True
+        if not tecel and _retained_zont_on(target, phase_state, mode_state, now):
+            # Only the bound source can authorize Stop in the absence of a
+            # current phase. A ticking deadline is display data, not permission.
+            allowed = getattr(target[0], "command_available", None)
+            return callable(allowed) and allowed(target[1], "AutolaunchOff") is True
+        return False
     if not tecel:
         return phase == "off"
     # With no vendor observation the new Car adapter may still admit a
@@ -497,6 +548,29 @@ def phase_command(hass, binding, action, *, tecel_adapter=False):
     adapter_owns_missing = tecel_adapter and all(
         row is None or row.state in ("unknown", "unavailable") for row in (phase_state, mode_state))
     return last_off or adapter_owns_missing
+
+
+def _retained_zont_on(target, phase_state, mode_state, now):
+    if (target is None or phase_provider(target[0]) != "zont"
+            or not all(source_observation_usable(row, at=now) and row.state == "on"
+                       for row in (phase_state, mode_state))):
+        return False
+    return source_observed_at(phase_state, at=now) == source_observed_at(mode_state, at=now)
+
+
+def _valid_zont_deadline(target, phase_state, mode_state, until, now):
+    if (not _retained_zont_on(target, phase_state, mode_state, now)
+            or not until or until.get("quality") not in {"unverified", "stale"}
+            or not isinstance(until.get("value"), str)):
+        return False
+    try:
+        # Absolute provider deadline; neither an HA read nor wall clock refreshes it.
+        deadline = datetime.fromisoformat(until["value"])
+        receipt = datetime.fromisoformat(until["ha_observed_at"])
+        return (source_observed_at(phase_state, at=now) <= receipt <= now < deadline
+                and deadline - receipt <= timedelta(days=1))
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def _tecel_timer_continuation(target, phase_state, mode_state, timer, now):
@@ -579,9 +653,14 @@ class Telemetry:
                     and callable(getattr(target[0], "active_timer_reference", None))):
                 # Native adapter does not vouch for the retained HA entity at this instant.
                 result[minutes_key] = project(None,fields[minutes_key])
+            zont = target is not None and phase_provider(target[0]) == "zont"
+            valid_until = _valid_zont_deadline(target, states.get("remote_start_phase"),
+                                              states.get("remote_start_session"), result.get("remote_start_until"), now)
+            if zont and "remote_start_until" in result and not valid_until:
+                result["remote_start_until"] = project(None, fields["remote_start_until"])
             if phase != "on":
                 for key in ("remote_start_remaining_minutes", "remote_start_until", "remote_start_remaining_seconds"):
-                    if key in result and not (key == minutes_key and continuation):
+                    if key in result and not (key == minutes_key and continuation or key == "remote_start_until" and valid_until):
                         result[key] = project(None, fields[key])
             if target is not None and phase_provider(target[0]) == "zont" and not _zont_explicit_block(
                     states.get("remote_start_readiness"), states.get("remote_start_reason"), now):

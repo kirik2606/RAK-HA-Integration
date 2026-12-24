@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from . import active_binding, EXECUTION_RUNTIME
 from .const import (CONF_SOURCE_ID, CONF_SOURCE_ENTRY, NATIVE_CACHED_AUTOSTART,
                     NATIVE_MANUAL_TECEL_START, NATIVE_RETAINED_START, CONF_DEVICE_ID, PRIMARY_SOURCE_DOMAIN, source_domain)
+from .telemetry import exact_native_provider
 from .commands import CommandExecutor, CommandDenied
 from .execution import EXTRA_ACTIONS, vehicle_scope
 from .security_store import canonical_uuid
@@ -227,10 +228,20 @@ class CommandInspection:
             raise CommandDenied("Ledger unavailable")
         return ledger
 
+    async def wait_for_ledger(self, session, action):
+        # Wait only for an ordinary contention once, not for damaged storage.
+        session.authorized_entry("command." + action)
+        ledger = self.hass.data.get(EXECUTION_RUNTIME)
+        if getattr(ledger, "writing", False) is True:
+            await ledger.async_wait_for_commit()
+
     def check(self, session, action):
         session.authorized_entry("command." + action)
         try:
             self._target(session, action)
+            if getattr(self.hass.data.get(EXECUTION_RUNTIME), "writing", False) is True:
+                return {"action": action, "available": False,
+                        "reason": "temporarily_busy", "execution_available": False}
             self._ledger()
         except (CommandDenied, TelemetryUnavailable):
             return {"action": action, "available": False,
@@ -476,7 +487,11 @@ class CommandInspection:
                 "button", "press", {"entity_id": entity_id}, blocking=True)
             return True
 
-        executor = CommandExecutor(ledger, authorize, lambda scope, action: True, send)
+        entry = self.hass.config_entries.async_get_entry(session.authorized_entry("command." + action))
+        # StarLine's native adapter can spend 15s polling its original ACK.
+        # This is one actuator call, not a second attempt or physical confirmation.
+        timeout = 20 if exact_native_provider(self.hass, entry.data) == "starline" else 10
+        executor = CommandExecutor(ledger, authorize, lambda scope, action: True, send, ack_timeout=timeout)
         executor.busy = self.hass.data.setdefault("rak_ha.manual_command_busy", set())
         offer = executor.offer(session.connection_id, scope, action)
         self.executor = executor

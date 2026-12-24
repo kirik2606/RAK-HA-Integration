@@ -25,12 +25,13 @@ class Offer:
 
 
 class CommandExecutor:
-    def __init__(self, ledger, authorize, evidence, send, *, clock=monotonic):
+    def __init__(self, ledger, authorize, evidence, send, *, clock=monotonic, ack_timeout=10):
         self.ledger = ledger
         self.authorize = authorize
         self.evidence = evidence
         self.send = send
         self.clock = clock
+        self.ack_timeout = ack_timeout
         self.offers = {}
         self.busy = set()
 
@@ -58,19 +59,28 @@ class CommandExecutor:
             raise CommandDenied
         del self.offers[offer_id]
         scope, action = offer.scope, offer.action
-        if (offer.deadline <= self.clock() or scope in self.busy
-                or not self._allowed(owner, scope, action)):
+        if offer.deadline <= self.clock() or scope in self.busy:
             raise CommandDenied
         self.busy.add(scope)
         try:
+            if getattr(self.ledger, "writing", False) is True:
+                # A disjoint car may currently be persisting a reservation. Never
+                # dispatch from a previous snapshot or extend the original offer.
+                try:
+                    async with asyncio.timeout(max(0, offer.deadline - self.clock())):
+                        await self.ledger.async_wait_for_commit()
+                except TimeoutError:
+                    raise CommandDenied from None
+            if offer.deadline <= self.clock() or not self._allowed(owner, scope, action):
+                raise CommandDenied
             attempt = await self.ledger.async_reserve_manual(scope, action)
-            if not self._allowed(owner, scope, action):
+            if offer.deadline <= self.clock() or not self._allowed(owner, scope, action):
                 await self.ledger.async_finish(scope, attempt, "blocked")
                 return {"attempt_id": attempt, "status": "blocked"}
             # Exactly one adapter invocation. Cancellation/timeout or any
             # uncertain failure must never trigger a retry or claim success.
             try:
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(self.ack_timeout):
                     accepted = await self.send(scope, action)
             except Exception:
                 return {"attempt_id": attempt, "status": "unknown"}
@@ -145,7 +155,7 @@ def automatic_source_reason(snapshot, action, *, session_independent=False):
         # claim these observations prove physical parking or lock state.
         if rpm <= 0:
             return "engine_not_running"
-        if reported("central_lock") is not False:
+        if reported("central_lock") is not False or fields["central_lock"].get("assumed_state") is True:
             return "vehicle_not_locked"
         if reported("guard") is not True:
             return "guard_not_enabled"

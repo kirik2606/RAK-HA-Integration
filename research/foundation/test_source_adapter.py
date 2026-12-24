@@ -567,6 +567,7 @@ class SubscriptionExpiry(IsolatedAsyncioTestCase):
         original = project(state, field, source="rak_car", display=True)
         self.assertEqual(original["value"], 0)
         subscription = Subscription.__new__(Subscription)
+        subscription.session = SimpleNamespace(authorization_write_pending=lambda: False)
         subscription.closed = False
         subscription.scope = "state"
         subscription.sequence = 0

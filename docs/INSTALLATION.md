@@ -2,7 +2,7 @@
 
 Для установки берите [последний стабильный выпуск](https://github.com/kirik2606/RAK-HA-Integration/releases/latest); не включайте Pre-release. Минимальная версия Home Assistant, объявленная в `hacs.json`, — 2026.12.0. Сделайте резервную копию HA, включая настройки и автоматизации.
 
-Через Home Assistant обновляйте в порядке: [RAK Car 2.0.11](https://github.com/kirik2606/RAK-Car-Integration/releases/tag/v2.0.11), если это ваш источник → [RAK HA Integration 2.0.13](https://github.com/kirik2606/RAK-HA-Integration/releases/tag/v2.0.13) → [Android 5.4.18](https://github.com/kirik2606/RAK-HA/releases/tag/v5.4.18). Для прямого подключения или SMS интеграции Home Assistant не нужны.
+Через Home Assistant обновляйте в порядке: [RAK Car Integration](https://github.com/kirik2606/RAK-Car-Integration/releases/latest), если это ваш источник → [RAK HA Integration](https://github.com/kirik2606/RAK-HA-Integration/releases/latest) → [RAK HA для Android](https://github.com/kirik2606/RAK-HA/releases/latest). Для прямого подключения или SMS интеграции Home Assistant не нужны.
 
 1. Убедитесь, что автомобиль виден в HA через RAK Car Integration или уже настроенный совместимый источник Prizrak Monitoring. Не создавайте второй источник без необходимости.
 2. Добавьте `https://github.com/kirik2606/RAK-HA-Integration` как пользовательский репозиторий интеграций в Marketplace HA либо HACS. Выберите стабильный выпуск и установите его. Если его нет в каталоге, используйте ручную установку ниже. Перезапустите HA вручную после установки.

@@ -18,6 +18,10 @@ WAIT_SECONDS = 3
 CHECK_INTERVAL = 0.25
 
 
+class _AuthorizationBusy(TelemetryUnavailable):
+    """Retry this read; no data was inspected or returned during a save."""
+
+
 class Subscription:
     def __init__(self, hass, telemetry, session, scope):
         if scope not in ("state", "location"):
@@ -40,6 +44,10 @@ class Subscription:
         except BaseException:
             self.close()
             raise
+
+    def _commit_pending(self):
+        check = getattr(self.session, "authorization_write_pending", None)
+        return callable(check) and check() is True
 
     def _authorize(self):
         if self.closed:
@@ -68,6 +76,9 @@ class Subscription:
     @callback
     def _changed(self, _event):
         # Never retain the event or its raw state/attributes.
+        if self._commit_pending():
+            self.dirty.set()  # A marker only; the consumer re-authorizes before reading.
+            return
         try:
             self._authorize()
         except SessionError:
@@ -85,6 +96,14 @@ class Subscription:
         deadline = monotonic() + WAIT_SECONDS
         try:
             while True:
+                if self._commit_pending():
+                    # Poll within this original long-read budget; do not spin
+                    # on a dirty event, serve an old grant, or destroy a session.
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise _AuthorizationBusy("Authorization storage is busy")
+                    await asyncio.sleep(min(CHECK_INTERVAL, remaining))
+                    continue
                 self._authorize()
                 # Expiry of source freshness is itself a projection change,
                 # even if HA has not yet published a new state event.
@@ -112,6 +131,8 @@ class Subscription:
                     await asyncio.wait_for(self.dirty.wait(), min(remaining, CHECK_INTERVAL))
                 except TimeoutError:
                     pass
+        except _AuthorizationBusy:
+            raise  # retain listener; next request repeats the full ACL/registry check
         except BaseException:
             self.close()
             raise

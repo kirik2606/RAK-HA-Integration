@@ -126,6 +126,10 @@ def generate():
 class SecurityStore:
     """One HA-wide store. All writes serialized; no secrets in config entries."""
 
+    # While an atomic store write is pending, no old data is authoritative.
+    # This marker distinguishes retryable contention from failed durability.
+    writing = False
+
     def __init__(self, hass):
         self.hass = hass
         self.store = Store(hass, VERSION, KEY, private=True, atomic_writes=True)
@@ -134,6 +138,7 @@ class SecurityStore:
 
     async def async_initialize(self):
         async with self.lock:
+            self._read_epochs().clear()
             self._data = None
             try:
                 disk = await self.hass.async_add_executor_job(inspect_store, self.store.path, read_envelope)
@@ -169,6 +174,15 @@ class SecurityStore:
     @property
     def ready(self):
         return self._data is not None
+
+    def _read_epochs(self):
+        # Ephemeral: queued reads never survive a restart or reinitialization.
+        if not hasattr(self, "_vehicle_read_epochs"):
+            self._vehicle_read_epochs = {}
+        return self._vehicle_read_epochs
+
+    def read_epoch(self, client_id):
+        return self._read_epochs().setdefault(client_id, object())
 
     def permits(self, client_id, entry_id, permission):
         """Internal authorization predicate, currently no registered clients."""
@@ -214,6 +228,7 @@ class SecurityStore:
             if client["revoked"]:
                 return True
             data = deepcopy(self._data)
+            self._read_epochs().pop(client_id, None)
             data["clients"][client_id]["revoked"] = True
             await self._commit(data)
             return True
@@ -221,9 +236,13 @@ class SecurityStore:
     async def _commit(self, data):
         # Deny access while writing; any write failure/cancellation leaves
         # this instance unavailable rather than trusting stale permissions.
+        self.writing = True
         self._data = None
-        await self._save(data)
-        self._data = deepcopy(data)
+        try:
+            await self._save(data)
+            self._data = deepcopy(data)
+        finally:
+            self.writing = False
 
     async def async_tls_context(self, addresses=()):
         """Create a TLS context for the persisted key; never export the key."""
@@ -288,6 +307,7 @@ class SecurityStore:
             data["private_key"] = key.private_bytes(
                 serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                 serialization.NoEncryption()).decode("ascii")
+            self._read_epochs().clear()
             for client in data["clients"].values():
                 client["revoked"] = True
             # Service authorization is independent of the rotated pairing key.
@@ -303,7 +323,10 @@ class SecurityStore:
             if client is None or client["entry_id"] != entry_id or client["revoked"]:
                 return False
             data = deepcopy(self._data)
-            data["clients"][client_id]["permissions"] = sorted(permissions)
+            grants = sorted(permissions)
+            data["clients"][client_id]["permissions"] = grants
             validate(data)
+            if "vehicle.read" not in grants:
+                self._read_epochs().pop(client_id, None)
             await self._commit(data)
             return True
