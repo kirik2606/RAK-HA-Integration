@@ -240,6 +240,80 @@ class TecelPhaseGateway(IsolatedAsyncioTestCase):
         self.states["sensor.readiness"] = self._state("blocked", age=121)
         self.assertTrue(self.inspection.check(self.session, "start")["available"])
 
+    async def test_zont_start_available_without_positive_stop_evidence(self):
+        """Use the exact available native button, not missing/stale telemetry as a veto."""
+        self.client.provider = "zont"
+        for case in ("missing", "unknown", "quiet_off", "split_off"):
+            with self.subTest(case=case):
+                self.states.pop("sensor.phase", None)
+                self.states.pop("binary_sensor.mode", None)
+                if case == "unknown":
+                    self._phase("unknown", "unknown")
+                elif case == "quiet_off":
+                    self._phase("off", "off", age=600)
+                    for key in ("sensor.phase", "binary_sensor.mode"):
+                        self.states[key].attributes.update(quality="stale", last_known=True)
+                elif case == "split_off":
+                    self.states["binary_sensor.mode"] = self._state("off")
+                self.assertTrue(self.inspection.check(self.session, "start")["available"])
+                self.assertFalse(self.inspection.check(self.session, "stop")["available"])
+        offer = self.inspection.prepare(self.session, "start")["offer_id"]
+        self._phase("on", "on")
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+        self.hass.services.async_call.assert_not_called()
+        self._phase("off", "off")
+        offer = self.inspection.prepare(self.session, "start")["offer_id"]
+        self.assertEqual((await self.inspection.execute(self.session, offer))["status"], "sent")
+        with self.assertRaises(CommandDenied):
+            await self.inspection.execute(self.session, offer)
+        self.hass.services.async_call.assert_awaited_once_with(
+            "button", "press", {"entity_id": "button.start"}, blocking=True)
+        self.client.send_manual_command.assert_not_awaited()
+
+    def test_external_start_available_does_not_replace_authority(self):
+        for provider in ("starline", "pandora", "zont"):
+            with self.subTest(provider=provider):
+                self.client.provider = provider
+                self.states.pop("sensor.phase", None)
+                self.states.pop("binary_sensor.mode", None)
+                self.assertTrue(self.inspection.check(self.session, "start")["available"])
+                self.states["button.start"].state = "unavailable"
+                self.assertFalse(self.inspection.check(self.session, "start")["available"])
+                self.states["button.start"].state = "2026-01-01"
+                self.grants.remove("command.start")
+                with self.assertRaises(SessionError):
+                    self.inspection.check(self.session, "start")
+                self.grants.add("command.start")
+                self.entries["button.start"].device_id = "foreign"
+                self.assertFalse(self.inspection.check(self.session, "start")["available"])
+                self.entries["button.start"].device_id = "device"
+
+    def test_zont_known_veto_survives_quiet_telemetry_until_explicit_correction(self):
+        self.client.provider = "zont"
+        self._entry("binary_sensor.engine", "engine_running")
+        self._phase("on", "on", age=600)
+        for key in ("sensor.phase", "binary_sensor.mode"):
+            self.states[key].attributes.update(quality="stale", last_known=True)
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.states["binary_sensor.mode"] = self._state("off")
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        self.states["binary_sensor.engine"] = self._state("on", age=600, quality="stale", last_known=True)
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.states["binary_sensor.engine"] = self._state("off")
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        # Explicit provider denial remains a veto after the receipt ages.
+        self._entry("sensor.readiness", "remote_start_readiness")
+        self._entry("sensor.reason", "remote_start_reason")
+        self.states["sensor.readiness"] = self._state("blocked", age=600, quality="stale", last_known=True)
+        self.states["sensor.reason"] = self._state("provider_disabled", age=600, quality="stale", last_known=True)
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+        self.states.pop("sensor.readiness")
+        self.states.pop("sensor.reason")
+        self.assertTrue(self.inspection.check(self.session, "start")["available"])
+        self.coordinator.catalog += [{"device_id": "42"}]
+        self.assertFalse(self.inspection.check(self.session, "start")["available"])
+
     async def test_old_client_cannot_reuse_start_offer_during_transition(self):
         self._phase("off", "off")
         self.assertTrue(self.inspection.check(self.session, "start")["available"])

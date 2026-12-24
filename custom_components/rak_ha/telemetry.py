@@ -479,6 +479,37 @@ def _zont_explicit_block(readiness, reason, now):
             and reason.state in {"provider_disabled", "engine_start_not_configured"})
 
 
+def _zont_start_veto(hass, binding, now):
+    """Only explicit known negative evidence restricts Start on the native button path.
+
+    The native source still owns permissions and performs command-time validation.
+    Retained state can veto but never proves physical success. A newer explicit
+    session OFF supersedes an older ON/starting observation even if HA delivered
+    the two entities independently.
+    """
+    readiness = _autostart_state(hass, binding, "remote_start_readiness")
+    reason = _autostart_state(hass, binding, "remote_start_reason")
+    if (source_observation_usable(readiness, at=now)
+            and source_observation_usable(reason, at=now)
+            and source_observed_at(readiness, at=now) == source_observed_at(reason, at=now)
+            and readiness.state == "blocked"
+            and reason.state in {"provider_disabled", "engine_start_not_configured"}):
+        return True
+    engine_entity = resolve_entity(hass, binding, EXTRA["engine_running"])
+    engine = hass.states.get(engine_entity) if engine_entity else None
+    if source_observation_usable(engine, at=now) and engine.state == "on":
+        return True
+    session = []
+    for key, values in (("remote_start_phase", {"off": False, "starting": True, "on": True}),
+                        ("remote_start_session", {"off": False, "on": True})):
+        row = _autostart_state(hass, binding, key)
+        if source_observation_usable(row, at=now) and row.state in values:
+            session.append((source_observed_at(row, at=now), values[row.state]))
+    # Missing/malformed telemetry is not a veto. On a contradictory equal
+    # timestamp, an explicit running/starting indication wins.
+    return bool(session and max(session)[1])
+
+
 def retained_start_proof(hass, binding):
     """Additive exact-offer evidence; never a canonical or fresh state field."""
     target = exact_phase_source(hass, binding)
@@ -517,10 +548,10 @@ def phase_command(hass, binding, action, *, tecel_adapter=False):
         return False
     tecel = phase_provider(target[0]) == "prizrak"
     now = datetime.now(timezone.utc)
-    if not tecel and action == "start" and _zont_explicit_block(
-            _autostart_state(hass, binding, "remote_start_readiness"),
-            _autostart_state(hass, binding, "remote_start_reason"), now):
-        return False
+    if not tecel and action == "start":
+        # The registered HA button and bound native adapter retain command
+        # authority, independently from optional START/OFF telemetry freshness.
+        return not _zont_start_veto(hass, binding, now)
     if not phase_registered(hass, binding):
         # Before HA creates the entities use the new Tecel send-time guard.
         return action == "start" if tecel_adapter else True
@@ -540,8 +571,6 @@ def phase_command(hass, binding, action, *, tecel_adapter=False):
             allowed = getattr(target[0], "command_available", None)
             return callable(allowed) and allowed(target[1], "AutolaunchOff") is True
         return False
-    if not tecel:
-        return phase == "off"
     # With no vendor observation the new Car adapter may still admit a
     # Start based on separate engine evidence. Never bypass a concrete
     # conflicting pair, and never rely on a button fallback.
