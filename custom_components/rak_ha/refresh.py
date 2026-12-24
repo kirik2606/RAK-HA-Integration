@@ -18,6 +18,9 @@ class _Target(NamedTuple):
     source_entry: str
     source_id: str
     coordinator_identity: int
+    client_identity: int
+    client: object
+    resets_idle: bool
     provider_device: str | int
     send: Callable[..., Awaitable[str]]
 
@@ -61,12 +64,25 @@ class VehicleRefresh:
                     return None
             except Exception:
                 return None  # An optional source capability must not break state loading.
+        client = getattr(coordinator, "client", None)
+        resets_idle = (getattr(client, "tecel_autostart_phase_supported", False) is True
+                       and getattr(client, "provider", None) in (None, "prizrak")
+                       and getattr(client, "vehicle_refresh_resets_idle", False) is True)
         return _Target(entry_id, data[CONF_DEVICE_ID], data[CONF_SOURCE_ENTRY],
-                       data[CONF_SOURCE_ID], id(coordinator), matches[0], send)
+                       data[CONF_SOURCE_ID], id(coordinator), id(client), client,
+                       resets_idle, matches[0], send)
 
     def available(self, session):
         try:
             return self._target(session) is not None
+        except SessionError:
+            return False
+
+    def resets_idle(self, session):
+        """One exact-bound opt-in, not guessed from a version or HA entity."""
+        try:
+            target = self._target(session)
+            return target is not None and target.resets_idle
         except SessionError:
             return False
 
@@ -75,19 +91,20 @@ class VehicleRefresh:
         target = self._target(session)
         if target is None:
             return "unavailable"
-        # No await before reserving; concurrent app-open/manual efforts on two
-        # HTTPS sessions for the same car cannot issue two provider requests.
+        read_check = session.admitted_vehicle_read() if isinstance(session, ConnectionSession) else None
         now = self.clock()
         self.next_attempt = {key: when for key, when in self.next_attempt.items() if when > now}
         key = target.entry_id
-        if key in self.admitting or key in self.next_attempt:
-            # At this layer admission may not have reached the provider yet,
-            # so only the source itself can report an existing read as reused.
-            return "deferred"
-        self.admitting.add(key)
-        self.next_attempt[key] = now + FOLLOW_UP_INTERVAL
-
-        read_check = session.admitted_vehicle_read() if isinstance(session, ConnectionSession) else None
+        # Protocol already rejects a repeated request ID. The upgraded Tecel
+        # adapter needs every distinct authorized gesture to reset its idle
+        # deadline, even when a prior refresh is still being admitted. The
+        # source, not this gateway, owns actual cloud I/O/coalescence and
+        # throttling. Other providers and older Car retain the existing gate.
+        if not target.resets_idle:
+            if key in self.admitting or key in self.next_attempt:
+                return "deferred"
+            self.admitting.add(key)
+            self.next_attempt[key] = now + FOLLOW_UP_INTERVAL
 
         def authorize():
             try:
@@ -103,9 +120,12 @@ class VehicleRefresh:
                 return False
 
         try:
+            if target.resets_idle and authorize() is not True:
+                return "unavailable"
             status = await target.send(target.provider_device, authorize)
         except Exception:
             return "unavailable"
         finally:
-            self.admitting.discard(key)
+            if not target.resets_idle:
+                self.admitting.discard(key)
         return status if type(status) is str and status in _STATUSES else "unavailable"

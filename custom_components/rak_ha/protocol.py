@@ -214,6 +214,10 @@ class Protocol:
                 result["vehicle_refresh_available"] = (
                     self.vehicle_refresh is not None and self.session.permits("vehicle.read")
                     and self.vehicle_refresh.available(self.session))
+                reset_idle = getattr(self.vehicle_refresh, "resets_idle", None)
+                result["vehicle_refresh_resets_idle"] = bool(
+                    result["vehicle_refresh_available"] and callable(reset_idle)
+                    and reset_idle(self.session) is True)
                 result["sensor_catalog_version"] = SENSOR_CATALOG_VERSION if result["vehicle_data_available"] else 0
                 result["scenario_schema_version"] = SCHEMA_VERSION
                 result["scenarios_available"] = self.autonomous_available(self.session)

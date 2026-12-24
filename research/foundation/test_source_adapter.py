@@ -767,6 +767,102 @@ class GatewayRefresh(IsolatedAsyncioTestCase):
         adapter.return_value = "reused"
         self.assertEqual(await self.refresh.request(self.session("a")), "reused")
 
+    async def test_native_tecel_explicit_wake_reaches_source_at_every_distinct_request(self):
+        coord = self.coordinators["entry-a"]
+        coord.client = SimpleNamespace(tecel_autostart_phase_supported=True, vehicle_refresh_resets_idle=True)
+        seen, release = asyncio.Event(), asyncio.Event()
+        wake = {}
+
+        async def hold(device, authorize):
+            self.assertTrue(authorize())
+            wake[device] = self.now + 30
+            first_attempt = not self.reads
+            self.reads.append(device)
+            if first_attempt:
+                seen.set()
+                await release.wait()
+            return "accepted" if first_attempt else "reused"
+
+        coord.async_request_vehicle_refresh.side_effect = hold
+        first = asyncio.create_task(self.refresh.request(self.session("a")))
+        try:
+            await asyncio.wait_for(seen.wait(), 1)
+            self.assertEqual(wake[42], 40)
+            self.now = 12
+            # A second authorized phone's request, while first admission is awaiting.
+            self.assertEqual(await self.refresh.request(self.session("a")), "reused")
+            self.assertEqual(wake[42], 42)
+        finally:
+            release.set()
+            self.assertEqual(await first, "accepted")
+        self.now = 16
+        self.assertEqual(await self.refresh.request(self.session("a")), "reused")
+        self.assertEqual(wake[42], 46)
+        self.now = 25
+        self.assertTrue(self.refresh.available(self.session("a")))  # capabilities/state polling
+        self.assertIs(self.refresh.resets_idle(self.session("a")), True)
+        self.assertEqual(wake[42], 46)
+        self.assertEqual(self.reads, [42, 42, 42])
+        self.assertEqual(coord.async_request_vehicle_refresh.await_count, 3)
+        self.coordinators["entry-b"].async_request_vehicle_refresh.assert_not_called()
+        # A real source timeout/throttle is returned, not silently retried by Gateway.
+        coord.async_request_vehicle_refresh.side_effect = None
+        coord.async_request_vehicle_refresh.return_value = "deferred"
+        self.assertEqual(await self.refresh.request(self.session("a")), "deferred")
+        await asyncio.sleep(0)
+        self.assertEqual(coord.async_request_vehicle_refresh.await_count, 4)
+        self.assertEqual(wake[42], 46)
+
+    async def test_native_tecel_capability_never_bypasses_read_authority_or_adapter_rotation(self):
+        from custom_components.rak_ha.sessions import SessionError
+        coord = self.coordinators["entry-a"]
+        current = SimpleNamespace(tecel_autostart_phase_supported=True, vehicle_refresh_resets_idle=True)
+        coord.client = current
+        callbacks = []
+        async def captured(device, authorize):
+            callbacks.append(authorize)
+            return "accepted"
+        coord.async_request_vehicle_refresh.side_effect = captured
+        grants = {"vehicle.read"}
+        self.assertEqual(await self.refresh.request(self.session("a", grants=grants)), "accepted")
+        check = callbacks[0]
+        self.assertIs(self.refresh.resets_idle(self.session("a", grants=grants)), True)
+        self.assertIs(check(), True)
+        coord.client = SimpleNamespace(**vars(current))
+        self.assertIs(check(), False)
+        coord.client = current
+        grants.clear()
+        self.assertIs(self.refresh.resets_idle(self.session("a", grants=grants)), False)
+        self.assertIs(check(), False)
+        with self.assertRaises(SessionError):
+            await self.refresh.request(self.session("a", grants=grants))
+        self.assertEqual(len(callbacks), 1)
+        self.coordinators["entry-b"].async_request_vehicle_refresh.assert_not_called()
+        # A still-authorized phone may not start a new window on a stopped Gateway.
+        self.refresh.running = lambda: False
+        grants.add("vehicle.read")
+        self.assertEqual(await self.refresh.request(self.session("a", grants=grants)), "unavailable")
+        self.assertEqual(len(callbacks), 1)
+
+    async def test_legacy_or_non_tecel_refresh_does_not_opt_in_to_window(self):
+        # Both the native provider marker and the explicit new contract are required.
+        adapters = (
+            SimpleNamespace(tecel_autostart_phase_supported=True),
+            SimpleNamespace(tecel_autostart_phase_supported=True, vehicle_refresh_resets_idle=1),
+            SimpleNamespace(provider="starline", vehicle_refresh_resets_idle=True),
+            SimpleNamespace(provider="pandora", tecel_autostart_phase_supported=True, vehicle_refresh_resets_idle=True),
+        )
+        coord = self.coordinators["entry-a"]
+        for client in adapters:
+            with self.subTest(client=client):
+                coord.client = client
+                self.assertIs(self.refresh.resets_idle(self.session("a")), False)
+                self.assertEqual(await self.refresh.request(self.session("a")), "accepted")
+                self.now += 1
+                self.assertEqual(await self.refresh.request(self.session("a")), "deferred")
+                self.now += 20
+        self.assertEqual(coord.async_request_vehicle_refresh.await_count, len(adapters))
+
     async def test_accepted_task_cannot_read_after_local_authority_changes(self):
         coordinator = self.coordinators["entry-a"]
         for reason in ("revoke", "rebind", "replace"):
