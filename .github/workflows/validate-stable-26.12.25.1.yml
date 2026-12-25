@@ -59,7 +59,7 @@ jobs:
         include:
           # Replace only with the exact tested Car 26.12.25.1 candidate commit before pushing.
           - version: '26.12.25.1'
-            sha: f4f5bddd29e798b150291ec635733696cfb9c21c
+            sha: 5143efde2331ccbbd66496f5319b40624817b59a
             timer_contract: '1'
             packet_contract: '1'
           - version: '2.0.20'
