@@ -89,6 +89,111 @@ class BoundConsistency(IsolatedAsyncioTestCase):
         wrong.attributes["device_class"] = "voltage"
         self.assertEqual(project(wrong, FIELDS["battery_voltage"], source="rak_car", display=True)["value"], 12)
 
+    async def test_equivalent_distance_and_temperature_display(self):
+        from custom_components.rak_ha.telemetry import LOCATION
+        for field,canonical,kind,values in (
+            (FIELDS["odometer"], 160.9344, "distance",
+             (("km", "160.9344"), ("mi", "100"), ("m", "160934.4"))),
+            (LOCATION["altitude"], 30.48, "distance",
+             (("m", "30.48"), ("ft", "100"), ("km", "0.03048"))),
+            (FIELDS["odometer"], 0.1609344, "distance",
+             (("mi", "0.1"), ("m", "160.9344"))),
+            (LOCATION["altitude"], 0.03048, "distance",
+             (("ft", "0.1"), ("km", "0.00003048"))),
+            (FIELDS["temperature"], 20.15, "temperature",
+             (("°C", "20.15"), ("°F", "68.27"), ("K", "293.30"))),
+            (FIELDS["outside_temperature"], -10.85, "temperature",
+             (("°C", "-10.85"), ("°F", "12.47"), ("K", "262.30"))),
+        ):
+            for unit, raw in values:
+                with self.subTest(field=field.suffix, unit=unit):
+                    state = self.state(field.suffix, raw, unit=unit, measured=self.measured)
+                    state.attributes.update(device_class=kind, source_packet_at=self.received.isoformat())
+                    row = project(state, field, source="rak_car", display=True)
+                    self.assertEqual(row["value"], canonical)
+                    self.assertEqual(row["vehicle_measured_at"], self.measured.isoformat())
+                    self.assertEqual(row["source_packet_at"], self.received.isoformat())
+                    self.assertEqual(row["ha_observed_at"], self.received.isoformat())
+                    self.assertEqual(project(state,field,source="rak_car",display=True,historical=True)["value"], canonical)
+        for field,unit in ((FIELDS["odometer"],"m"), (LOCATION["altitude"],"km")):
+            state = self.state(field.suffix, "0", unit=unit)
+            self.assertEqual(project(state, field, source="rak_car")["quality"], "invalid")
+            self.assertEqual(project(state,field,source="rak_car",display=True)["value"], 0)
+            state.attributes["device_class"] = "duration"
+            self.assertEqual(project(state,field,source="rak_car",display=True)["quality"], "invalid")
+            state.state = "unknown"
+            self.assertIsNone(project(state,field,source="rak_car",display=True)["value"])
+
+    async def test_ordinary_readout_quality_details_do_not_change_evidence(self):
+        from custom_components.rak_ha.telemetry import EXTRA
+        engine = EXTRA["engine_running"]
+        row = self.state("engine_running", "unknown", domain="binary_sensor", quality="unknown")
+        for marker in (True, False, None, "true", 1):
+            row.attributes["measurement_conflict"] = marker
+            cell = project(row, engine, source="rak_car", display=True)
+            self.assertEqual((cell["quality"],cell["value"]), ("unknown",None))
+            self.assertEqual("measurement_conflict" in cell, marker is True)
+            self.assertNotIn("measurement_conflict",project(row,engine,source="rak_car",display=True,historical=True))
+        row.attributes["measurement_conflict"] = True
+        self.assertNotIn("measurement_conflict",project(row,FIELDS["guard"],source="rak_car",display=True))
+        self.assertNotIn("measurement_conflict",project(row,engine,display=True))
+        self.assertNotIn("measurement_conflict",project(row,engine,source="rak_car"))
+        row.state = "unavailable"
+        self.assertNotIn("measurement_conflict",project(row,engine,source="rak_car",display=True))
+        odo = self.state("odometer","12",unit="km",quality="stale",last_known=True)
+        reading = project(odo,FIELDS["odometer"],source="rak_car",display=True)
+        self.assertIs(reading.get("last_known"),True)
+        self.assertEqual((reading["quality"], reading["value"],reading["vehicle_measured_at"]),("unverified",12,None))
+        self.assertNotIn("last_known",project(odo,FIELDS["odometer"],source="rak_car"))
+        self.assertNotIn("last_known",project(odo,FIELDS["odometer"],source="rak_car",display=True,historical=True))
+        odo.attributes.update(quality="unverified",last_known=False)
+        self.assertNotIn("last_known",project(odo,FIELDS["odometer"],source="rak_car",display=True))
+
+    async def test_conflict_hint_uses_packet_not_arrival_or_measured_clock(self):
+        from custom_components.rak_ha.telemetry import EXTRA
+        engine = EXTRA["engine_running"]
+        packet = self.now - timedelta(seconds=30)
+        physical = packet - timedelta(seconds=7)
+        row = self.state("engine_running", "unknown", domain="binary_sensor", quality="unknown",
+                         observed=self.received, measured=physical)
+        row.attributes.update(measurement_conflict=True, measurement_conflict_at=packet.isoformat(),
+                              source_packet_at=packet.isoformat())
+        reading = project(row, engine, source="rak_car", display=True)
+        self.assertEqual(reading.get("measurement_conflict_at"), packet.isoformat())
+        self.assertIsNone(reading["vehicle_measured_at"])
+        self.assertEqual(reading["ha_observed_at"], self.received.isoformat())
+        rpm = self.state("rpm", "800", unit="RPM", observed=packet + timedelta(seconds=11))
+        rpm.attributes["source_packet_at"] = (packet + timedelta(seconds=10)).isoformat()
+        newer = project(rpm, FIELDS["rpm"], source="rak_car", display=True)
+        self.assertGreater(newer["source_packet_at"], reading["measurement_conflict_at"])
+        self.assertLess(newer["ha_observed_at"], reading["ha_observed_at"])
+        for attr, value in (("measurement_conflict_at", "invalid"),
+                            ("measurement_conflict_at", physical.isoformat()),
+                            ("source_packet_at", None), ("field_observed_at", None)):
+            saved = dict(row.attributes)
+            row.attributes[attr] = value
+            self.assertNotIn("measurement_conflict_at", project(row, engine, source="rak_car", display=True))
+            row.attributes = saved
+
+    async def test_native_zont_ordinary_estimated_deadline(self):
+        self.client.provider = "zont"
+        age = self.now - timedelta(seconds=160)
+        def snapshot(phase="on", mode="on", until=None):
+            self.state("remote_start_phase",phase,observed=age)
+            self.state("remote_start",mode,domain="binary_sensor",observed=age)
+            self.state("remote_start_until",until or (self.now + timedelta(minutes=3)).isoformat(),observed=age)
+            return self.telemetry.snapshot("gateway",display=True)["fields"]
+        data = snapshot()
+        self.assertIs(data["remote_start_until"].get("zont_active_deadline"),True)
+        self.assertIsNone(data["remote_start_session"]["value"])
+        self.assertIsNone(data["remote_start_phase"]["value"])
+        self.assertEqual(data["remote_start_until"]["ha_observed_at"],age.isoformat())
+        for fields in (snapshot("off","off"),snapshot("on","off"),snapshot(until=age.isoformat())):
+            self.assertNotIn("zont_active_deadline",fields["remote_start_until"])
+            self.assertIsNone(fields["remote_start_until"]["value"])
+        self.client.provider = "starline"
+        self.assertNotIn("zont_active_deadline",snapshot()["remote_start_until"])
+
     async def test_lock_projection_exposes_only_known_native_source(self):
         state=self.state("central_lock","off",domain="binary_sensor")
         for origin,assumed in (("derived_from_guard",True),("provider",False)):

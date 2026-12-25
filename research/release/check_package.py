@@ -2,6 +2,7 @@
 
 No publication, version bump, installation or HA restart. CI is the caller.
 """
+from release_versions import LEGACY, stable
 import argparse
 import ast
 import hashlib
@@ -25,7 +26,7 @@ def main():
     assert manifest["domain"] == "rak_ha"
     assert catalog["name"] == manifest["name"]
     assert catalog["homeassistant"] == "2026.12.0"
-    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?", manifest["version"])
+    assert stable(manifest["version"]) or re.fullmatch(rf"{LEGACY}rc[1-9][0-9]*", manifest["version"])
     if args.version is not None:
         assert manifest["version"] == args.version
     # The component-only ZIP also distributes code; carry the MIT license

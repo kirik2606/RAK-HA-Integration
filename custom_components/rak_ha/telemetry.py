@@ -1,6 +1,7 @@
 """Read-only, allowlisted HA telemetry. Never establishes command safety."""
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, DecimalException
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 
@@ -211,17 +212,40 @@ def resolve_entity(hass, binding, field):
     return registered[0]
 
 
+# Only registered display fields opt into these distance conversions.
+_DISPLAY_DISTANCE_SCALE = {
+    ("m", "km"): Decimal("0.001"), ("mi", "km"): Decimal("1.609344"),
+    ("km", "m"): Decimal("1000"), ("ft", "m"): Decimal("0.3048"),
+}
+
+
 def normalized_number(raw, actual_unit, field, *, display_units=False):
     if not isinstance(raw, str) or len(raw) > 64:
         raise ValueError
     number = float(raw)
-    if actual_unit != field.unit:
+    if not isfinite(number):
+        raise ValueError
+    units = (actual_unit, field.unit)
+    # Convert the input decimal before making a JSON float: 68.27 °F is
+    # 20.15 °C, not 20.149999... . Do not round to a display precision here.
+    if display_units and (units in (("°F", "°C"), ("K", "°C")) or units in _DISPLAY_DISTANCE_SCALE):
+        try:
+            d = Decimal(raw)
+            if units == ("°F", "°C"):
+                number = float((d - 32) * 5 / 9)
+            elif units == ("K", "°C"):
+                if d < 0:
+                    raise ValueError
+                number = float(d - Decimal("273.15"))
+            else:
+                number = float(d * _DISPLAY_DISTANCE_SCALE[units])
+        except DecimalException as exc:
+            raise ValueError from exc
+    elif actual_unit != field.unit:
         if display_units and (actual_unit, field.unit) == ("mV", "V"):
             number /= 1000
         elif display_units and (actual_unit, field.unit) == ("m/s", "km/h"):
             number *= 3.6
-        elif display_units and (actual_unit, field.unit) == ("K", "°C") and number >= 0:
-            number -= 273.15
         elif (actual_unit, field.unit) == ("°F", "°C"):
             number = (number - 32) * 5 / 9
         elif (actual_unit, field.unit) in (("mph", "km/h"), ("mi", "km")):
@@ -353,6 +377,15 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
     if raw == "unavailable":
         return result
     if raw == "unknown":
+        if (field_observation and display and not historical and field == EXTRA["engine_running"]
+                and state.attributes.get("measurement_conflict") is True):
+            # An explicitly inconsistent source reading is not merely absent.
+            result["measurement_conflict"] = True
+            # Order this conflict only against the same source's packet
+            # clock; neither HA receipt nor physical measurement is that clock.
+            packet = _source_field_timestamp(state, observed, "source_packet_at")
+            if packet is not None and packet == _source_field_timestamp(state, observed, "measurement_conflict_at"):
+                result["measurement_conflict_at"] = packet
         result["quality"] = "unknown"
         return result
     # Retain known typed observations without age expiry. Do not invent a
@@ -391,7 +424,8 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
             # HA may omit the optional class on legacy entities. Never read a
             # foreign magnitude as this field when the class is explicitly given.
             display_class = {("mV", "V"): "voltage", ("m/s", "km/h"): "speed",
-                             ("K", "°C"): "temperature"}.get((actual_unit, field.unit))
+                             ("K", "°C"): "temperature", ("m", "km"): "distance",
+                             ("km", "m"): "distance"}.get((actual_unit, field.unit))
             if display_class and state.attributes.get("device_class") not in (None, display_class):
                 raise ValueError
             value = normalized_number(raw, actual_unit, field, display_units=(
@@ -416,6 +450,10 @@ def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=Fal
         elif display and origin == "provider" and assumed is False:
             result.update(state_source="provider", assumed_state=False)
     if field_observation and display and not historical:
+        # Keep the existing wire quality for older readers; this flag only
+        # qualifies a retained odometer for presentation.
+        if field == NUMERIC["odometer"] and state.attributes.get("last_known") is True:
+            result["last_known"] = True
         result["vehicle_measured_at"] = source_measured_at(state, observed)
         # Native packet order is optional, separate from the local observation
         # and a physical measurement. Explicit null/malformed is not the same
@@ -685,6 +723,10 @@ class Telemetry:
             zont = target is not None and phase_provider(target[0]) == "zont"
             valid_until = _valid_zont_deadline(target, states.get("remote_start_phase"),
                                               states.get("remote_start_session"), result.get("remote_start_until"), now)
+            if display and zont and valid_until:
+                # The validated absolute deadline can outlive the phase. It is
+                # an estimated readout, not a phase or completion signal.
+                result["remote_start_until"]["zont_active_deadline"] = True
             if zont and "remote_start_until" in result and not valid_until:
                 result["remote_start_until"] = project(None, fields["remote_start_until"])
             if phase != "on":
