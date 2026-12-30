@@ -316,6 +316,25 @@ class Sources(TestCase):
         self.assertEqual(result["ha_observed_at"], metadata.last_updated.isoformat())
         self.assertEqual(result["value"], "synthetic")
 
+    def test_explicit_vehicle_presence_only_exact_native_contract(self):
+        from custom_components.rak_ha.telemetry import project_vehicle_presence
+        state=self.state('off', seconds=10)
+        source_at=(state.last_updated-timedelta(seconds=20)).isoformat()
+        state.attributes.update(vehicle_presence_online=False,
+            vehicle_presence_basis='pandora_status', vehicle_presence_observed_at=source_at, vehicle_measured_at=source_at)
+        result=project_vehicle_presence(state, 'pandora')
+        self.assertEqual(result, {'online':False, 'basis':'pandora_status','observed_at':source_at})
+        state.last_updated += timedelta(seconds=1)
+        self.assertEqual(project_vehicle_presence(state, 'pandora'),result)
+        self.assertIsNone(project_vehicle_presence(state, None))
+        self.assertIsNone(project_vehicle_presence(state, 'prizrak'))
+        self.assertIsNone(project_vehicle_presence(state, 'zont'))
+        for raw in ('unknown','unavailable','on'):
+            state.state=raw
+            self.assertIsNone(project_vehicle_presence(state, 'pandora'))
+        state.state='off'; state.attributes.pop('vehicle_presence_observed_at')
+        self.assertIsNone(project_vehicle_presence(state, 'pandora'))
+
     def test_measured_observation_is_separate_from_receipt(self):
         field = EXTRA["engine_running"]
         state = self.state("on", seconds=10)

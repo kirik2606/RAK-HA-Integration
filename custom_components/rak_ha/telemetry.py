@@ -357,6 +357,37 @@ def source_observation_usable(state, *, at=None):
     return known and source_observed_at(state, at=at) is not None
 
 
+def project_vehicle_presence(state, provider):
+    """Only a typed, explicit native vehicle-status contract; no HA inference.
+
+    Source status and receipt stay independent. A retained row remains
+    retained; HA's last_updated/last_reported does not renew either clock.
+    """
+    if provider not in {"pandora", "starline", "zont"} or not source_observation_usable(state):
+        return None
+    attrs = state.attributes
+    online = attrs.get("vehicle_presence_online")
+    basis = attrs.get("vehicle_presence_basis")
+    if type(online) is not bool or state.state != ("on" if online else "off") or basis != f"{provider}_status":
+        return None
+    observed = source_observed_at(state)
+    stamp = _source_field_timestamp(state, observed, "vehicle_presence_observed_at")
+    if stamp is None:
+        return None
+    if provider == "pandora":
+        if stamp != source_measured_at(state, observed):
+            return None
+    elif stamp != observed.isoformat():
+        return None
+    result = {"online": online, "basis": basis, "observed_at": stamp}
+    if provider == "starline":
+        activity = _source_field_timestamp(state, observed, "vehicle_presence_activity_at")
+        if activity is None:
+            return None
+        result["activity_at"] = activity
+    return result
+
+
 def project(state, field, *, display=False, source=SOURCE_DOMAIN, historical=False, include_last_known=False):
     """Display data is not trustworthy vehicle safety evidence."""
     result = {"value": None, "unit": field.unit, "quality": "unavailable",
@@ -701,6 +732,12 @@ class Telemetry:
                        "latitude", "longitude"):
                 states[key] = state
             result[key] = project(state, field, display=display, source=source_domain(entry.data), include_last_known=include_last_known and not location)
+            if key == "connection" and display and not location:
+                presence = project_vehicle_presence(state, exact_native_provider(self.hass, entry.data))
+                if presence is not None:
+                    result[key]["vehicle_presence"] = presence
+                    if state.attributes.get("last_known") is True:
+                        result[key]["last_known"] = True
         if "remote_start_phase" in result:
             now = datetime.now(timezone.utc)
             target = exact_phase_source(self.hass, entry.data)
