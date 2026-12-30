@@ -61,7 +61,7 @@ class SourceProjection(IsolatedAsyncioTestCase):
             ("sensor", RakCarSensor, SENSOR_TYPES), ("binary_sensor", RakCarBinarySensor, BINARY_SENSOR_TYPES),
         ):
             for field, info in fields.items():
-                if field not in {"latitude", "longitude", "ignition", "engine_running", "guard", "remote_start", "remote_start_phase",
+                if field not in {"latitude", "longitude", "connection", "ignition", "engine_running", "guard", "remote_start", "remote_start_phase",
                                  "program_neutral", "remote_start_readiness", "remote_start_reason",
                                  "remote_start_until", "remote_start_remaining_seconds",
                                  "remote_start_remaining_minutes"}:
@@ -475,6 +475,23 @@ class SourceProjection(IsolatedAsyncioTestCase):
         self.assertEqual((fields["remote_start_remaining_minutes"]["value"],
                           fields["remote_start_remaining_minutes"]["unit"]), (7, "min"))
         self.assertNotIn("remote_start_remaining_seconds", fields)
+
+    async def test_native_vehicle_presence_exact_bound_and_legacy_source(self):
+        client, key = self.external(ZontClient, "zont")
+        fields = self.publish(client, key, zont_state({"io": {}}, False))
+        connection = fields["connection"]
+        self.assertIs(connection["value"], False)
+        if environ.get("RAK_CAR_PRESENCE_EXPECTED") != "1":
+            self.assertNotIn("vehicle_presence", connection)
+            return
+        self.assertEqual(connection["vehicle_presence"], {
+            "online": False, "basis": "zont_status", "observed_at": connection["ha_observed_at"]})
+        repeated = self.state(key)["connection"]
+        self.assertEqual(repeated["vehicle_presence"], connection["vehicle_presence"])
+        recovery = self.publish(client, key, zont_state({"io": {}}, True))["connection"]
+        self.assertIs(recovery["vehicle_presence"]["online"], True)
+        self.assertGreaterEqual(datetime.fromisoformat(recovery["vehicle_presence"]["observed_at"]),
+                                datetime.fromisoformat(connection["vehicle_presence"]["observed_at"]))
 
     async def test_zont_real_deadline_and_additive_phase(self):
         client, key = self.external(ZontClient, "zont")
