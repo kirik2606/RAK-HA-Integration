@@ -131,5 +131,5 @@ jobs:
             PYTHONPATH="$GITHUB_WORKSPACE/isolated-car:$GITHUB_WORKSPACE" python -c 'from custom_components.rak_car.client import RakCarClient; assert not callable(getattr(RakCarClient, "active_timer_sample", None))'
           fi
           if [[ "$CAR_VERSION" == 26.12.30.1 || "$CAR_VERSION" == 26.12.28.1 || "$CAR_VERSION" == 26.12.25.1 ]]; then
-            PYTHONPATH="$GITHUB_WORKSPACE/isolated-car:$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/research/foundation" python research/release/tecel_idle_wake_contract.py TecelRefreshGateway.test_native_gateway_refresh_active_fallback
+            PYTHONPATH="$GITHUB_WORKSPACE/isolated-car:$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/research/foundation" python research/release/tecel_idle_wake_contract.py TecelRefreshGateway.test_native_gateway_refresh_active_fallback TecelRefreshGateway.test_native_gateway_refresh_active_complete
           fi
